@@ -169,7 +169,10 @@ def main():
             # 至少棋盘上站着的是本人，不会空一格。
             card = ROOT / ('assets/card/%s.webp' % u['id'])
             if not card.exists():
-                raise SystemExit('%s\n  而且没有兜底立绘 %s' % (e, card.relative_to(ROOT)))
+                # 连立绘都没有（wiki 上连动图带图都撤了，例如 N / 威廉）：用通用占位继续跑，
+                # 缺一个不该让整张图集重建失败
+                card = ROOT / 'assets/card/_placeholder.webp'
+                print('  %-9s 无动图也无立绘，用占位' % u['id'])
             im = Image.open(card).convert('RGBA')
             box = im.getchannel('A').getbbox()
             if box:

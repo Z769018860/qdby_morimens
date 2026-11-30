@@ -91,6 +91,8 @@ CHARS = [
     ('caraboo', 'assets/card/caraboo.webp', 'card'),
     ('ogier-oath', 'assets/card/ogier-oathbound.webp', 'card'),
     ('vivian', 'assets/card/vivian.webp', 'card'),
+    # 2.7.0 本源形态（CHARS 里一直有、卡也有三张，之前漏了卡面）
+    ('tulu-godking', 'assets/card/tulu-godking.webp', 'card'),
     # 十二位 B 站主播：头像就是他们本人的空间头像（120×120）
     ('up-samo', 'assets/survivors/faces/samo.webp', 'head'),
     ('up-myls', 'assets/survivors/faces/mengyi.webp', 'head'),
