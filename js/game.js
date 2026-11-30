@@ -90,6 +90,28 @@ function corePool() {
   return ok.length ? ok : core;
 }
 
+// 战报所属版本：2.7.0 于 2026-11-27 上线，此前抓的战报都按旧口径记录。
+// 题库条目没有 ver 字段时按融灾期次判断（第 74 期起算「之后」）；以后新抓的题自带 ver。
+const VER_SPLIT_SEASON = 74;
+function seasonOf(p) {
+  const s = Number(p && p.season);
+  if (Number.isFinite(s) && s) return s;
+  const m = /^(\d+)-/.exec(String((p && p.id) || ''));
+  return m ? Number(m[1]) : 0;
+}
+function verOf(p) {
+  const v = p && p.ver;
+  if (v === 'post' || v === 'pre') return v;
+  return seasonOf(p) >= VER_SPLIT_SEASON ? 'post' : 'pre';
+}
+const verText = (v) => (v === 'post' ? t('verPost') : t('verPre'));
+const verTone = (v) => (v === 'post' ? 'gold' : 'dim');
+function poolVer() {
+  const out = { pre: 0, post: 0 };
+  for (const it of bank.items()) out[verOf(it)] += 1;
+  return out;
+}
+
 // 随机抽题：从当前难度带（含自建题）里挑，再取那一片
 const pickAny = async () => {
   const l = basePool();
@@ -940,11 +962,13 @@ function reportPanel() {
         ml ? h('div', { class: 'chips' },
           chip(`${p.campaign || ''} ${p.zone}-${p.stageNo}「${p.stageName || ''}」`),
           chip(t('mlLevel', { n: p.recLevel })),
-          chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'))
+          chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'),
+          chip(verText(verOf(p)), verTone(verOf(p))))
         : h('div', { class: 'chips' }, chip(t('zone', { z: p.zone })), chip(t('threat', { t: p.threat })),
           p.madness ? chip(t('madness', { m: p.madness })) : null, chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'),
           p.diffScore != null ? chip(t('diffScore', { s: p.diffScore }), 'gold') : null,
-          p.extra ? chip(t('extra'), 'dim') : null)),
+          p.extra ? chip(t('extra'), 'dim') : null,
+          chip(verText(verOf(p)), verTone(verOf(p))))),
       bosses.length && !ml ? h('div', { class: 'boss' }, h('div', { class: 'bimgs' }, bosses.map(b => imgEl(b.img, nameOf(b)))), h('small', {}, `${t('bossLabel')}：${bosses.map(b => nameOf(b)).join('、')}`)) : null),
     h('div', { class: 'stats' },
       ml ? [
@@ -1252,6 +1276,64 @@ function profilePanel() {
     checkinBar('', () => render()));
 }
 
+// ------------------------------------------------------------------ 2.7.0 数据档案
+// 数据来自客户端 AwakerConfig / Skill 表（2026-11-30 运行内存快照），
+// 与 11-26 的旧快照逐字段比对后生成；战报的「之前 / 之后」按融灾期次切分。
+const verDlg = h('dialog', { class: 'picker review' });
+const archRow = (a, b) => h('div', { class: 'ans-row' },
+  h('b', {}, a), h('span', { class: 'note' }, b));
+const archBlock = (title, kids) => h('div', { class: 'dblock' }, h('b', {}, title), kids);
+
+async function openVersionArchive() {
+  if (!verDlg.isConnected) document.body.append(verDlg);
+  verDlg.replaceChildren(
+    h('div', { class: 'phead' },
+      h('b', {}, t('verArchive')),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+    h('p', { class: 'note' }, t('loading')));
+  openModal(verDlg);
+  let d;
+  try {
+    d = await (await fetch('data/version-270.json', { cache: 'no-cache' })).json();
+  } catch (err) {
+    verDlg.replaceChildren(h('div', { class: 'phead' },
+      h('b', {}, t('verArchive')),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+      h('p', { class: 'note' }, t('loadFail')));
+    return;
+  }
+  const s = d.summary || {};
+  const parts = [];
+  parts.push(h('p', { class: 'note' }, t('verSummary', { a: s.awakeners || 0, b: s.skills || 0, c: s.changedAwakeners || 0, d: s.changedSkills || 0 })));
+  // 战报版本
+  parts.push(archBlock(t('verReports'), h('div', {},
+    h('p', { class: 'note' }, t('verSplit')),
+    h('p', { class: 'note' }, t('verNoPost')))));
+  // 术语
+  if ((d.terms || []).length) {
+    parts.push(archBlock(t('verTerms'), h('div', {}, d.terms.map(x => archRow(`${x.before} → ${x.after}`, x.note)))));
+  }
+  // 角色改动
+  if ((d.changes || []).length) {
+    parts.push(archBlock(t('verChars'), h('div', {}, d.changes.map(c => h('details', {},
+      h('summary', {}, `${c.name} · ${c.items.length}`),
+      c.items.map(it => archRow(it.field, `${it.before == null ? '—' : it.before} → ${it.after == null ? '—' : it.after}`)))))));
+  }
+  // 技能文本改动
+  if ((d.skillChanges || []).length) {
+    parts.push(archBlock(t('verSkills'), h('div', {}, d.skillChanges.map(c => h('details', {},
+      h('summary', {}, c.name),
+      h('p', { class: 'note' }, `2.7.0 之前：${c.before}`),
+      h('p', { class: 'note' }, `2.7.0 之后：${c.after}`))))));
+  }
+  parts.push(h('p', { class: 'note' }, t('verSource', { d: d.capturedAt || '—', b: d.baseline || '—' })));
+  verDlg.replaceChildren(
+    h('div', { class: 'phead' },
+      h('b', {}, `${t('verArchive')} · ${d.version || '2.7.0'}`),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+    h('div', { class: 'ans-wrap' }, parts));
+}
+
 function controls() {
   const st = statsOf();
   const acc = st.totalFields ? Math.round(st.fields / st.totalFields * 100) + '%' : '—';
@@ -1269,9 +1351,10 @@ function controls() {
         } }), lang.cur === 'en' ? ' S and above only' : ' 只看难度 S 及以上'),
       h('button', { class: `btn${mode === 'daily' ? '' : ' ghost'}`, onclick: () => start(dailyPuzzle(), 'daily') }, `${t('daily')} ${todayKey()}`),
       h('button', { class: `btn${mode === 'random' ? '' : ' ghost'}`, onclick: () => start(pickAny(), 'random') }, t('random')),
+      h('button', { class: 'btn ghost', onclick: openVersionArchive }, `📖 ${t('verArchive')}`),
       h('span', { class: 'credits big' }, `${t('credits')} `, scNum(wallet.get(), 16)),
       h('span', { class: 'note' }, `${t('played')} ${st.played} · ${t('won')} ${st.won} · ${t('streak')} ${st.streak} · ${t('best')} ${st.best} · ${t('accuracy')} ${acc}`)),
-    h('div', { class: 'poolnote' }, `${t('poolNote', { n: poolN })} · ${t('poolDiff', { a: range[0], b: range[1] })}`));
+    h('div', { class: 'poolnote' }, `${t('poolNote', { n: poolN })} · ${t('poolDiff', { a: range[0], b: range[1] })} · ${t('verPool', { a: poolVer().pre, b: poolVer().post })}`));
 }
 
 // ------------------------------------------------------------------ picker modal

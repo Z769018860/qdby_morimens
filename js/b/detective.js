@@ -64,6 +64,13 @@ const I18N = {
     played: '已玩', won: '胜', streak: '连胜', best: '最佳',
     // 战报
     reportTitle: '融灾战报', season: '第 {s} 期',
+    verPre: '2.7.0 之前', verPost: '2.7.0 之后', verArchive: '数据档案',
+    verSummary: '客户端 2.7.0 档案：角色 {a} 名、技能 {b} 条；与 2.6.x 比对，角色改动 {c} 处、技能文本改动 {d} 条。',
+    verReports: '战报版本', verSplit: '分界：2.7.0（2026-11-27 上线）。此前抓取的战报按旧口径记录，之后按新口径。',
+    verNoPost: '目前题库里的战报全部来自 2.7.0 之前；等新的融灾期数据入库，新战报会自动标成「2.7.0 之后」。',
+    verTerms: '术语与口径', verChars: '角色档案改动', verSkills: '技能文本改动',
+    verSource: '数据来源：{b} → 客户端 2.7.0 快照（{d}）。技能文本里 [参数N] 是客户端占位符，按等级取值。',
+    verPool: '2.7.0 之前 {a} 题 · 之后 {b} 题',
     zone: '区域 {z}', threat: '危险等级 {t}', madness: '疯狂度 {m}', diffStar: '难度 {d}', extra: '含额外通关',
     diffScore: '难度分 {s}', diffWhy: '难度构成', diffInfo: '信息排除度', diffSpread: '伤害集中度', diffPeel: '数值常见度',
     bossLabel: '区域 Boss', bossSkills: '区域 Boss 技能（推理线索）',
@@ -271,6 +278,13 @@ const I18N = {
     daily: 'Daily', random: 'Random',
     played: 'played', won: 'won', streak: 'streak', best: 'best',
     reportTitle: 'Dzone Report', season: 'Season {s}',
+    verPre: 'Before 2.7.0', verPost: 'Since 2.7.0', verArchive: 'Data archive',
+    verSummary: 'Client 2.7.0 archive: {a} awakeners, {b} skills; vs 2.6.x, {c} awakener changes and {d} skill text changes.',
+    verReports: 'Report versions', verSplit: 'Cut-off: 2.7.0 (live 2026-11-27). Reports captured before it use the old wording; later ones use the new.',
+    verNoPost: 'Every report in the bank predates 2.7.0 right now; new ones will be tagged "Since 2.7.0" once a new Dzone season is ingested.',
+    verTerms: 'Terms & wording', verChars: 'Awakener profile changes', verSkills: 'Skill text changes',
+    verSource: 'Source: {b} → client 2.7.0 snapshot ({d}). [Param N] are client placeholders resolved per skill level.',
+    verPool: '{a} before 2.7.0 · {b} since',
     zone: 'Zone {z}', threat: 'Threat {t}', madness: 'Madness {m}', diffStar: 'Diff {d}', extra: 'extra pass',
     diffScore: 'Difficulty {s}', diffWhy: 'Difficulty breakdown', diffInfo: 'Clue exclusion', diffSpread: 'Damage concentration', diffPeel: 'Number familiarity',
     bossLabel: 'Zone Boss', bossSkills: 'Zone Boss skills (clues)',
@@ -3073,6 +3087,28 @@ function corePool() {
   return ok.length ? ok : core;
 }
 
+// 战报所属版本：2.7.0 于 2026-11-27 上线，此前抓的战报都按旧口径记录。
+// 题库条目没有 ver 字段时按融灾期次判断（第 74 期起算「之后」）；以后新抓的题自带 ver。
+const VER_SPLIT_SEASON = 74;
+function seasonOf(p) {
+  const s = Number(p && p.season);
+  if (Number.isFinite(s) && s) return s;
+  const m = /^(\d+)-/.exec(String((p && p.id) || ''));
+  return m ? Number(m[1]) : 0;
+}
+function verOf(p) {
+  const v = p && p.ver;
+  if (v === 'post' || v === 'pre') return v;
+  return seasonOf(p) >= VER_SPLIT_SEASON ? 'post' : 'pre';
+}
+const verText = (v) => (v === 'post' ? t('verPost') : t('verPre'));
+const verTone = (v) => (v === 'post' ? 'gold' : 'dim');
+function poolVer() {
+  const out = { pre: 0, post: 0 };
+  for (const it of bank.items()) out[verOf(it)] += 1;
+  return out;
+}
+
 // 随机抽题：从当前难度带（含自建题）里挑，再取那一片
 const pickAny = async () => {
   const l = basePool();
@@ -3923,11 +3959,13 @@ function reportPanel() {
         ml ? h('div', { class: 'chips' },
           chip(`${p.campaign || ''} ${p.zone}-${p.stageNo}「${p.stageName || ''}」`),
           chip(t('mlLevel', { n: p.recLevel })),
-          chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'))
+          chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'),
+          chip(verText(verOf(p)), verTone(verOf(p))))
         : h('div', { class: 'chips' }, chip(t('zone', { z: p.zone })), chip(t('threat', { t: p.threat })),
           p.madness ? chip(t('madness', { m: p.madness })) : null, chip(t('diffStar', { d: '★'.repeat(p.diff) }), 'gold'),
           p.diffScore != null ? chip(t('diffScore', { s: p.diffScore }), 'gold') : null,
-          p.extra ? chip(t('extra'), 'dim') : null)),
+          p.extra ? chip(t('extra'), 'dim') : null,
+          chip(verText(verOf(p)), verTone(verOf(p))))),
       bosses.length && !ml ? h('div', { class: 'boss' }, h('div', { class: 'bimgs' }, bosses.map(b => imgEl(b.img, nameOf(b)))), h('small', {}, `${t('bossLabel')}：${bosses.map(b => nameOf(b)).join('、')}`)) : null),
     h('div', { class: 'stats' },
       ml ? [
@@ -4235,6 +4273,64 @@ function profilePanel() {
     checkinBar('', () => render()));
 }
 
+// ------------------------------------------------------------------ 2.7.0 数据档案
+// 数据来自客户端 AwakerConfig / Skill 表（2026-11-30 运行内存快照），
+// 与 11-26 的旧快照逐字段比对后生成；战报的「之前 / 之后」按融灾期次切分。
+const verDlg = h('dialog', { class: 'picker review' });
+const archRow = (a, b) => h('div', { class: 'ans-row' },
+  h('b', {}, a), h('span', { class: 'note' }, b));
+const archBlock = (title, kids) => h('div', { class: 'dblock' }, h('b', {}, title), kids);
+
+async function openVersionArchive() {
+  if (!verDlg.isConnected) document.body.append(verDlg);
+  verDlg.replaceChildren(
+    h('div', { class: 'phead' },
+      h('b', {}, t('verArchive')),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+    h('p', { class: 'note' }, t('loading')));
+  openModal(verDlg);
+  let d;
+  try {
+    d = await (await fetch('data/version-270.json', { cache: 'no-cache' })).json();
+  } catch (err) {
+    verDlg.replaceChildren(h('div', { class: 'phead' },
+      h('b', {}, t('verArchive')),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+      h('p', { class: 'note' }, t('loadFail')));
+    return;
+  }
+  const s = d.summary || {};
+  const parts = [];
+  parts.push(h('p', { class: 'note' }, t('verSummary', { a: s.awakeners || 0, b: s.skills || 0, c: s.changedAwakeners || 0, d: s.changedSkills || 0 })));
+  // 战报版本
+  parts.push(archBlock(t('verReports'), h('div', {},
+    h('p', { class: 'note' }, t('verSplit')),
+    h('p', { class: 'note' }, t('verNoPost')))));
+  // 术语
+  if ((d.terms || []).length) {
+    parts.push(archBlock(t('verTerms'), h('div', {}, d.terms.map(x => archRow(`${x.before} → ${x.after}`, x.note)))));
+  }
+  // 角色改动
+  if ((d.changes || []).length) {
+    parts.push(archBlock(t('verChars'), h('div', {}, d.changes.map(c => h('details', {},
+      h('summary', {}, `${c.name} · ${c.items.length}`),
+      c.items.map(it => archRow(it.field, `${it.before == null ? '—' : it.before} → ${it.after == null ? '—' : it.after}`)))))));
+  }
+  // 技能文本改动
+  if ((d.skillChanges || []).length) {
+    parts.push(archBlock(t('verSkills'), h('div', {}, d.skillChanges.map(c => h('details', {},
+      h('summary', {}, c.name),
+      h('p', { class: 'note' }, `2.7.0 之前：${c.before}`),
+      h('p', { class: 'note' }, `2.7.0 之后：${c.after}`))))));
+  }
+  parts.push(h('p', { class: 'note' }, t('verSource', { d: d.capturedAt || '—', b: d.baseline || '—' })));
+  verDlg.replaceChildren(
+    h('div', { class: 'phead' },
+      h('b', {}, `${t('verArchive')} · ${d.version || '2.7.0'}`),
+      h('button', { class: 'btn sm', onclick: () => closeModal(verDlg) }, t('close'))),
+    h('div', { class: 'ans-wrap' }, parts));
+}
+
 function controls() {
   const st = statsOf();
   const acc = st.totalFields ? Math.round(st.fields / st.totalFields * 100) + '%' : '—';
@@ -4252,9 +4348,10 @@ function controls() {
         } }), lang.cur === 'en' ? ' S and above only' : ' 只看难度 S 及以上'),
       h('button', { class: `btn${mode === 'daily' ? '' : ' ghost'}`, onclick: () => start(dailyPuzzle(), 'daily') }, `${t('daily')} ${todayKey()}`),
       h('button', { class: `btn${mode === 'random' ? '' : ' ghost'}`, onclick: () => start(pickAny(), 'random') }, t('random')),
+      h('button', { class: 'btn ghost', onclick: openVersionArchive }, `📖 ${t('verArchive')}`),
       h('span', { class: 'credits big' }, `${t('credits')} `, scNum(wallet.get(), 16)),
       h('span', { class: 'note' }, `${t('played')} ${st.played} · ${t('won')} ${st.won} · ${t('streak')} ${st.streak} · ${t('best')} ${st.best} · ${t('accuracy')} ${acc}`)),
-    h('div', { class: 'poolnote' }, `${t('poolNote', { n: poolN })} · ${t('poolDiff', { a: range[0], b: range[1] })}`));
+    h('div', { class: 'poolnote' }, `${t('poolNote', { n: poolN })} · ${t('poolDiff', { a: range[0], b: range[1] })} · ${t('verPool', { a: poolVer().pre, b: poolVer().post })}`));
 }
 
 // ------------------------------------------------------------------ picker modal

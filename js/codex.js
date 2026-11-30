@@ -105,24 +105,46 @@ async function openDetail(kind, e) {
   if (kind === 'awakener') await fillSkills(e);
 }
 
-// 唤醒体档案（灰机 wiki 基本资料 + 语音）
+// 客户端的身高 / 体重是英制（8'2.6'' / 66.1lbs），顺手折算成公制放括号里
+function imperial(v, kind) {
+  if (typeof v !== 'string') return v;
+  if (kind === 'height') {
+    const parts = [...v.matchAll(/(\d+)'\s*([\d.]+)''/g)];
+    if (!parts.length) return v;
+    const cm = parts.map(m => Math.round((Number(m[1]) * 12 + Number(m[2])) * 2.54));
+    return `${v}（约 ${cm.join(' / ')} cm）`;
+  }
+  const parts = [...v.matchAll(/([\d.]+)\s*lbs/gi)];
+  if (!parts.length) return v;
+  const kg = parts.map(m => Math.round(Number(m[1]) * 0.4536));
+  return `${v}（约 ${kg.join(' / ')} kg）`;
+}
+
+// 唤醒体档案（客户端 AwakerConfig 基本资料 + 灰机 wiki 语音）
 function profileBlock(e) {
   const en = lang.cur === 'en';
+  const b = e.bio || {};
   const rows = [
-    [en ? 'Birthday' : '生日', e.bd], [en ? 'Gender' : '性别', e.sex],
-    [en ? 'Height' : '身高', e.height], [en ? 'Weight' : '体重', e.weight],
+    [en ? 'Birthday' : '生日', b.birthday || e.bd], [en ? 'Gender' : '性别', b.gender || e.sex],
+    [en ? 'Height' : '身高', imperial(b.height || e.height, 'height')], [en ? 'Weight' : '体重', imperial(b.weight || e.weight, 'weight')],
+    [en ? 'Voice actor' : '声优', b.voice], [en ? 'Illustrator' : '画师', b.painter],
+    [en ? 'Chapter' : '篇章', b.chapter],
     [en ? 'Noss index' : '诺斯指数', e.nos],
     [en ? 'Acquired' : '获取途径', (e.acq || []).join(en ? ', ' : '、')],
     [en ? 'Aliases' : '别称', (e.aliases || []).join(en ? ', ' : '、')],
-    [en ? 'Traits' : '特性', (e.traits || []).join(en ? ', ' : '、')],
     [en ? 'Related' : '相关人', (e.related || []).join(en ? ', ' : '、')],
     [en ? 'Other forms' : '其他形态', (e.forms || []).map(f => f.zh + (f.rarity ? `（${f.rarity}）` : '')).join(en ? ', ' : '、')],
   ].filter(([, v]) => v);
   const voice = e.voice || [];
-  if (!rows.length && !voice.length) return null;
+  const blocks = [];
+  if (b.intro) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Introduction' : '简介'), h('p', { class: 'prewrap' }, renderText(b.intro))));
+  if (b.profile) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Traits' : '特性档案'), h('p', { class: 'prewrap' }, renderText(b.profile))));
+  if (b.slogan) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Summon line' : '召唤语'), h('p', { class: 'prewrap' }, renderText(`「${b.slogan}」`))));
+  if (!rows.length && !voice.length && !blocks.length) return null;
   return h('div', { class: 'dblock profile' },
-    h('b', {}, en ? 'Profile (data: Huiji Wiki)' : '档案（数据：灰机 wiki）'),
+    h('b', {}, en ? 'Profile (data: client 2.7.0 / Huiji Wiki)' : '档案（数据：客户端 2.7.0 / 灰机 wiki）'),
     h('div', { class: 'pflist' }, rows.map(([k, v]) => h('div', { class: 'pfrow' }, h('small', {}, k), h('span', {}, v)))),
+    blocks,
     voice.length ? h('details', { class: 'voicedet' },
       h('summary', {}, `${en ? 'Voice lines' : '语音'} · ${voice.length}`),
       h('ul', { class: 'voicelist' }, voice.map(v => h('li', {}, h('b', {}, v.t), h('p', {}, v.c))))) : null);

@@ -28,6 +28,13 @@ const I18N = {
     played: '已玩', won: '胜', streak: '连胜', best: '最佳',
     // 战报
     reportTitle: '融灾战报', season: '第 {s} 期',
+    verPre: '2.7.0 之前', verPost: '2.7.0 之后', verArchive: '数据档案',
+    verSummary: '客户端 2.7.0 档案：角色 {a} 名、技能 {b} 条；与 2.6.x 比对，角色改动 {c} 处、技能文本改动 {d} 条。',
+    verReports: '战报版本', verSplit: '分界：2.7.0（2026-11-27 上线）。此前抓取的战报按旧口径记录，之后按新口径。',
+    verNoPost: '目前题库里的战报全部来自 2.7.0 之前；等新的融灾期数据入库，新战报会自动标成「2.7.0 之后」。',
+    verTerms: '术语与口径', verChars: '角色档案改动', verSkills: '技能文本改动',
+    verSource: '数据来源：{b} → 客户端 2.7.0 快照（{d}）。技能文本里 [参数N] 是客户端占位符，按等级取值。',
+    verPool: '2.7.0 之前 {a} 题 · 之后 {b} 题',
     zone: '区域 {z}', threat: '危险等级 {t}', madness: '疯狂度 {m}', diffStar: '难度 {d}', extra: '含额外通关',
     diffScore: '难度分 {s}', diffWhy: '难度构成', diffInfo: '信息排除度', diffSpread: '伤害集中度', diffPeel: '数值常见度',
     bossLabel: '区域 Boss', bossSkills: '区域 Boss 技能（推理线索）',
@@ -235,6 +242,13 @@ const I18N = {
     daily: 'Daily', random: 'Random',
     played: 'played', won: 'won', streak: 'streak', best: 'best',
     reportTitle: 'Dzone Report', season: 'Season {s}',
+    verPre: 'Before 2.7.0', verPost: 'Since 2.7.0', verArchive: 'Data archive',
+    verSummary: 'Client 2.7.0 archive: {a} awakeners, {b} skills; vs 2.6.x, {c} awakener changes and {d} skill text changes.',
+    verReports: 'Report versions', verSplit: 'Cut-off: 2.7.0 (live 2026-11-27). Reports captured before it use the old wording; later ones use the new.',
+    verNoPost: 'Every report in the bank predates 2.7.0 right now; new ones will be tagged "Since 2.7.0" once a new Dzone season is ingested.',
+    verTerms: 'Terms & wording', verChars: 'Awakener profile changes', verSkills: 'Skill text changes',
+    verSource: 'Source: {b} → client 2.7.0 snapshot ({d}). [Param N] are client placeholders resolved per skill level.',
+    verPool: '{a} before 2.7.0 · {b} since',
     zone: 'Zone {z}', threat: 'Threat {t}', madness: 'Madness {m}', diffStar: 'Diff {d}', extra: 'extra pass',
     diffScore: 'Difficulty {s}', diffWhy: 'Difficulty breakdown', diffInfo: 'Clue exclusion', diffSpread: 'Damage concentration', diffPeel: 'Number familiarity',
     bossLabel: 'Zone Boss', bossSkills: 'Zone Boss skills (clues)',
@@ -982,24 +996,46 @@ async function openDetail(kind, e) {
   if (kind === 'awakener') await fillSkills(e);
 }
 
-// 唤醒体档案（灰机 wiki 基本资料 + 语音）
+// 客户端的身高 / 体重是英制（8'2.6'' / 66.1lbs），顺手折算成公制放括号里
+function imperial(v, kind) {
+  if (typeof v !== 'string') return v;
+  if (kind === 'height') {
+    const parts = [...v.matchAll(/(\d+)'\s*([\d.]+)''/g)];
+    if (!parts.length) return v;
+    const cm = parts.map(m => Math.round((Number(m[1]) * 12 + Number(m[2])) * 2.54));
+    return `${v}（约 ${cm.join(' / ')} cm）`;
+  }
+  const parts = [...v.matchAll(/([\d.]+)\s*lbs/gi)];
+  if (!parts.length) return v;
+  const kg = parts.map(m => Math.round(Number(m[1]) * 0.4536));
+  return `${v}（约 ${kg.join(' / ')} kg）`;
+}
+
+// 唤醒体档案（客户端 AwakerConfig 基本资料 + 灰机 wiki 语音）
 function profileBlock(e) {
   const en = lang.cur === 'en';
+  const b = e.bio || {};
   const rows = [
-    [en ? 'Birthday' : '生日', e.bd], [en ? 'Gender' : '性别', e.sex],
-    [en ? 'Height' : '身高', e.height], [en ? 'Weight' : '体重', e.weight],
+    [en ? 'Birthday' : '生日', b.birthday || e.bd], [en ? 'Gender' : '性别', b.gender || e.sex],
+    [en ? 'Height' : '身高', imperial(b.height || e.height, 'height')], [en ? 'Weight' : '体重', imperial(b.weight || e.weight, 'weight')],
+    [en ? 'Voice actor' : '声优', b.voice], [en ? 'Illustrator' : '画师', b.painter],
+    [en ? 'Chapter' : '篇章', b.chapter],
     [en ? 'Noss index' : '诺斯指数', e.nos],
     [en ? 'Acquired' : '获取途径', (e.acq || []).join(en ? ', ' : '、')],
     [en ? 'Aliases' : '别称', (e.aliases || []).join(en ? ', ' : '、')],
-    [en ? 'Traits' : '特性', (e.traits || []).join(en ? ', ' : '、')],
     [en ? 'Related' : '相关人', (e.related || []).join(en ? ', ' : '、')],
     [en ? 'Other forms' : '其他形态', (e.forms || []).map(f => f.zh + (f.rarity ? `（${f.rarity}）` : '')).join(en ? ', ' : '、')],
   ].filter(([, v]) => v);
   const voice = e.voice || [];
-  if (!rows.length && !voice.length) return null;
+  const blocks = [];
+  if (b.intro) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Introduction' : '简介'), h('p', { class: 'prewrap' }, renderText(b.intro))));
+  if (b.profile) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Traits' : '特性档案'), h('p', { class: 'prewrap' }, renderText(b.profile))));
+  if (b.slogan) blocks.push(h('div', { class: 'dblock' }, h('b', {}, en ? 'Summon line' : '召唤语'), h('p', { class: 'prewrap' }, renderText(`「${b.slogan}」`))));
+  if (!rows.length && !voice.length && !blocks.length) return null;
   return h('div', { class: 'dblock profile' },
-    h('b', {}, en ? 'Profile (data: Huiji Wiki)' : '档案（数据：灰机 wiki）'),
+    h('b', {}, en ? 'Profile (data: client 2.7.0 / Huiji Wiki)' : '档案（数据：客户端 2.7.0 / 灰机 wiki）'),
     h('div', { class: 'pflist' }, rows.map(([k, v]) => h('div', { class: 'pfrow' }, h('small', {}, k), h('span', {}, v)))),
+    blocks,
     voice.length ? h('details', { class: 'voicedet' },
       h('summary', {}, `${en ? 'Voice lines' : '语音'} · ${voice.length}`),
       h('ul', { class: 'voicelist' }, voice.map(v => h('li', {}, h('b', {}, v.t), h('p', {}, v.c))))) : null);
