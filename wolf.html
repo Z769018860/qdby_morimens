@@ -548,7 +548,7 @@ body.night::after{
 }
 @media (prefers-reduced-motion: reduce){*{animation:none !important; transition:none !important}}
 </style>
-<meta name="build" content="e345d95a32">
+<meta name="build" content="be72f3a9a8">
 <style id="zj-lite">
 @media (pointer:coarse), (max-width:720px){
   *, *::before, *::after, ::backdrop{-webkit-backdrop-filter:none !important; backdrop-filter:none !important}
@@ -577,7 +577,7 @@ html{-webkit-tap-highlight-color:transparent}
   </header>
   <main id="stage"></main>
 </div>
-<script type="module" src="js/b/wolf.js?v=e345d95a32"></script>
+<script type="module" src="js/b/wolf.js?v=be72f3a9a8"></script>
 <!-- 横屏 / 竖屏：所有小游戏共用的一块 UI 与逻辑，构建时注入到每个游戏页 </body> 前。
      为什么放在这里而不是各页面各写一份：七个游戏的头部结构完全不一样，
      但「现在该用哪个方向」这件事是同一件——所以只留一份，改一次全站生效。
@@ -845,6 +845,12 @@ html{-webkit-tap-highlight-color:transparent}
   });
 })();
 </script>
+<script>(function(){try{var k='pv:'+location.pathname;if(sessionStorage.getItem(k)==='1')return;sessionStorage.setItem(k,'1')}catch(e){}
+var EDGE='https://morimens.qingdengbuyi.top/api';
+var body=JSON.stringify({p:location.pathname});
+function fire(b,retry){try{fetch(b+'/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:body,keepalive:true}).then(function(r){if(!r.ok&&retry)fire(EDGE,false)}).catch(function(){if(retry)fire(EDGE,false)})}catch(e){if(retry)fire(EDGE,false)}}
+var same=false;try{same=/^https?:$/.test(location.protocol)&&!/\.github\.io$/i.test(location.hostname)}catch(e){}
+fire(same?location.origin+'/api':EDGE,same);})();</script>
 <script>
 /* 回访加速：静态资源走 Service Worker 缓存。平台的静态响应头是
    Cache-Control: max-age=0, must-revalidate，每个文件每次都要回源，

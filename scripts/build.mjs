@@ -934,6 +934,22 @@ if ('serviceWorker' in navigator) {
 }
 </script>`;
 
+// 浏览打点：以前只有首页与个人中心会记一次，从首页直接点进某个游戏页的那些访问全漏掉了
+// （2026-12-01 实测当晚 today=16 / total=3582，数字明显偏低）。这里给每个内容页补一枪。
+// 三条约束，别随手改：
+//   - 同一会话同一路径只算一次，键与首页 / js/sitestats.js 完全一致（'pv:'+pathname），
+//     三处互相去重，所以不会因为「首页打一次、点进去再打一次」而重复计数；
+//   - keepalive 且不 await：点进游戏后页面立刻被替换，请求也不会被取消；
+//   - 不探 /health（边缘一个来回 1~2 秒，为打个点不值得）：同源优先，镜像站直接打 EdgeOne。
+// 首页自己有（要拿返回值刷新左上角三个数）、个人中心走 sitestats.ping()、站长后台与离线页不算访问。
+const SKIP_VISIT = new Set(['index', 'profile', 'admin', 'offline']);
+const visitReg = `<script>(function(){try{var k='pv:'+location.pathname;if(sessionStorage.getItem(k)==='1')return;sessionStorage.setItem(k,'1')}catch(e){}
+var EDGE='https://morimens.qingdengbuyi.top/api';
+var body=JSON.stringify({p:location.pathname});
+function fire(b,retry){try{fetch(b+'/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:body,keepalive:true}).then(function(r){if(!r.ok&&retry)fire(EDGE,false)}).catch(function(){if(retry)fire(EDGE,false)})}catch(e){if(retry)fire(EDGE,false)}}
+var same=false;try{same=/^https?:$/.test(location.protocol)&&!/\\.github\\.io$/i.test(location.hostname)}catch(e){}
+fire(same?location.origin+'/api':EDGE,same);})();</script>`;
+
 // PWA：清单与图标挂到每个页面的 <head> 里，这样从任何一页都能「安装到桌面」。
 // （Chrome 只要求当前页有 manifest；用户常常是从某个游戏页直接装的）
 // 路径一律写相对（不带开头的 /）：GitHub Pages 那份挂在 /qdby_morimens/ 子路径下，
@@ -972,9 +988,11 @@ for (const p of built) {
   s = s.replace('</head>', `${liteCss}\n</head>`);
   // 横屏/竖屏开关：「所有小游戏共用一份」，只给游戏页注入，工具页（图鉴/工坊）不需要
   const orient = ORIENT_PAGES.has(p.name) ? orientPartial + '\n' : '';
+  // 浏览打点：只给「内容页」注入，站长后台与离线页不算访问
+  const visit = SKIP_VISIT.has(p.name) ? '' : visitReg + '\n';
   // 已经有 manifest 的页面（离线版自己写了）不要重复插
   if (!/<link[^>]+rel="manifest"/i.test(s)) s = s.replace('</head>', `${pwaHead}\n</head>`);
-  s = s.replace('</body>', `${orient}${swReg}\n</body>`);
+  s = s.replace('</body>', `${orient}${visit}${swReg}\n</body>`);
   fs.writeFileSync(path.join(ROOT, p.name + '.html'), s, 'utf8');
 }
 

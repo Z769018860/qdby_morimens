@@ -282,7 +282,7 @@ body.danger #redwash{opacity:1; animation:beat 1.6s ease-in-out infinite}
   .hero h1{font-size:38px}
 }
 </style>
-<meta name="build" content="e345d95a32">
+<meta name="build" content="be72f3a9a8">
 <style id="zj-lite">
 @media (pointer:coarse), (max-width:720px){
   *, *::before, *::after, ::backdrop{-webkit-backdrop-filter:none !important; backdrop-filter:none !important}
@@ -341,7 +341,13 @@ html{-webkit-tap-highlight-color:transparent}
 </div>
 
 <div class="modal" id="modal"><div class="mbox" id="mbox"></div></div>
-<script type="module" src="js/b/keeper.js?v=e345d95a32"></script>
+<script type="module" src="js/b/keeper.js?v=be72f3a9a8"></script>
+<script>(function(){try{var k='pv:'+location.pathname;if(sessionStorage.getItem(k)==='1')return;sessionStorage.setItem(k,'1')}catch(e){}
+var EDGE='https://morimens.qingdengbuyi.top/api';
+var body=JSON.stringify({p:location.pathname});
+function fire(b,retry){try{fetch(b+'/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:body,keepalive:true}).then(function(r){if(!r.ok&&retry)fire(EDGE,false)}).catch(function(){if(retry)fire(EDGE,false)})}catch(e){if(retry)fire(EDGE,false)}}
+var same=false;try{same=/^https?:$/.test(location.protocol)&&!/\.github\.io$/i.test(location.hostname)}catch(e){}
+fire(same?location.origin+'/api':EDGE,same);})();</script>
 <script>
 /* 回访加速：静态资源走 Service Worker 缓存。平台的静态响应头是
    Cache-Control: max-age=0, must-revalidate，每个文件每次都要回源，
