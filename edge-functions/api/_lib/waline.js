@@ -1156,6 +1156,128 @@ async function deleteUser(request, env, kv, cors) {
 }
 
 
+// ------------------------------------------------------------------ 站点访问计数（看报首页的「今日访问 / 总访问」）
+// 看报站的 site-analytics.js 借 Waline 的 /article 接口做计数，path 是两个约定伪路径：
+//   /__qdby_site_views__/total        → 总访问
+//   /__qdby_site_views__/day/<日期>   → 当天访问
+// 原来跟普通文章计重一样走「强读 → +1 → 写回」，两个毛病：
+//   · readObj 把读失败吞成 null，写回就成了 1 —— 总访问只剩两位数、今日四百多，就是被这样清零的；
+//   · 一次页面加载发两个请求、并发读改写同一个键，互相覆盖丢计数。
+// 现在两份计数合并在一个文档里（t 总数 + days 每日明细），按实例攒 5 秒合并写一次；
+// 读的时候 t 取「存的 t」和「days 之和」的较大者，文档被旧副本覆盖也能靠明细自愈；
+// 第一次用时把旧 wa_ 键里的历史（迁移后每天的数）回捞进来，别让被清零的账赖在两位数上。
+const SV_PREFIX = '/__qdby_site_views__/';
+const SV_KEY = 'wapsv';
+const SV_FLUSH_MS = 5000;
+const SV_KEEP_DAYS = 60;      // 每日明细留 60 天；更早的数已经算进 t 了
+const SV_SEED_DAYS = 12;      // 首次播种回捞多少天的旧键（旧键是 11-27 迁移后才有的，够用）
+
+const svIsPath = (p) => String(p || '').indexOf(SV_PREFIX) === 0;
+function svDayOf(p) {
+  const hit = /^\/__qdby_site_views__\/day\/(\d{4}-\d{2}-\d{2})$/.exec(String(p || ''));
+  return hit ? hit[1] : '';
+}
+// 与主站 dayKey() 同口径：UTC+8 切日
+const svToday = (back = 0) => new Date(Date.now() + 8 * 3600e3 - back * 86400e3).toISOString().slice(0, 10);
+
+function svSumDays(days) {
+  let sum = 0;
+  for (const k of Object.keys(days || {})) sum += Number(days[k]) || 0;
+  return sum;
+}
+// 总访问 = max(t, 每日之和)：明细还在，账就丢不了
+const svTotalOf = (doc) => Math.max(Number(doc && doc.t) || 0, svSumDays(doc && doc.days));
+
+let svDoc = null;                        // 本实例最后写成的文档（给前端回近似值用）
+let svPending = { t: 0, days: {} };      // 还没落盘的增量
+let svFlushAt = 0;
+let svSeeded = false;
+
+// 强读：失败要抛出去，让调用方「这次别写」。绝不能拿 null 当 0 把计数清掉。
+async function svRead(kv) {
+  const raw = await kv.get(SV_KEY, { type: 'json' });
+  return raw && typeof raw === 'object' ? raw : null;
+}
+
+// 首次播种：旧实现按天散在 wa_ 键里，把最近这些天捞回来当起点（之后只看新文档）
+async function svSeed(kv) {
+  const list = [];
+  for (let i = 0; i < SV_SEED_DAYS; i++) list.push(svToday(i));
+  const rows = await mapLimit(list, 6, async (d) => {
+    const old = await readObj(kv, 'wa_' + await H('w', SV_PREFIX + 'day/' + d), true);
+    return Number(old && old.time) || 0;
+  });
+  const days = {};
+  list.forEach((d, i) => { if (rows[i] > 0) days[d] = rows[i]; });
+  const legacy = await readObj(kv, 'wa_' + await H('w', SV_PREFIX + 'total'), true);
+  const doc = { t: Math.max(Number(legacy && legacy.time) || 0, svSumDays(days)), days, at: Date.now() };
+  try { await kv.put(SV_KEY, JSON.stringify(doc)); } catch { /* 写不进也不影响这次读数 */ }
+  return doc;
+}
+
+// 正在写的那一次。同一实例并发进来的第二个请求要等它，不能自己去读一份还没写好的文档
+// （首次播种要读二十来个旧键，等不到就会给前端回一个 503、页面上就是「—」）
+let svFlushP = null;
+
+async function svFlush(kv) {
+  if (svFlushP) { try { await svFlushP; } catch { /* 别人写失败跟我无关 */ } return; }
+  if (!svPending.t && !Object.keys(svPending.days).length) return;
+  const add = svPending;
+  svPending = { t: 0, days: {} };
+  svFlushAt = Date.now();
+  svFlushP = (async () => {
+    try {
+      const doc = (await svRead(kv)) || await svSeed(kv);
+      const days = { ...(doc.days || {}) };
+      for (const k of Object.keys(add.days)) days[k] = (Number(days[k]) || 0) + add.days[k];
+      // 明细只留最近 SV_KEEP_DAYS 天：更早的已经算进 t，文档才不会越写越大
+      const keys = Object.keys(days).sort();
+      while (keys.length > SV_KEEP_DAYS) delete days[keys.shift()];
+      const t = svTotalOf(doc) + add.t;
+      const next = { t: Math.max(t, svSumDays(days)), days, at: Date.now() };
+      await kv.put(SV_KEY, JSON.stringify(next));
+      svDoc = next;
+    } catch {
+      // 这次没写成：增量放回去下次合并，不覆盖、不清零
+      svPending.t += add.t;
+      for (const k of Object.keys(add.days)) svPending.days[k] = (Number(svPending.days[k]) || 0) + add.days[k];
+    }
+  })();
+  try { await svFlushP; } finally { svFlushP = null; }
+}
+
+async function svLoad(kv) {
+  const doc = await svRead(kv);
+  if (doc) return doc;
+  if (svSeeded) return svDoc;
+  svSeeded = true;
+  return await svSeed(kv);
+}
+
+// 当前值（含还没落盘的增量）；读不到就返回 null，让前端显示「—」而不是 0
+async function svValue(path, kv) {
+  if (!svDoc) {
+    try { svDoc = await svLoad(kv); } catch { /* 读不到 */ }
+  }
+  if (!svDoc) return null;
+  const day = svDayOf(path);
+  if (day) return (Number(svDoc.days && svDoc.days[day]) || 0) + (Number(svPending.days[day]) || 0);
+  return svTotalOf(svDoc) + svPending.t;
+}
+
+async function postSiteView(path, kv, action, cors) {
+  if (action !== 'desc') {
+    const day = svDayOf(path);
+    // 一次页面加载会同时打 /total 和 /day/<日期> 两枪：各记各的，别把总数翻倍
+    if (day) svPending.days[day] = (Number(svPending.days[day]) || 0) + 1;
+    else svPending.t += 1;
+  }
+  if (svFlushP || !svDoc || Date.now() - svFlushAt >= SV_FLUSH_MS) await svFlush(kv);
+  const time = await svValue(path, kv);
+  if (time == null) return fail(503, 'stats_unavailable', cors);
+  return ok([{ objectId: path, url: path, time }], cors);
+}
+
 async function getArticle(url, kv, cors) {
   const paths = [...new Set(String(url.searchParams.get('path') || '')
     .split(',').map((x) => normPath(x.trim())).filter(Boolean))].slice(0, ART_MAX);
@@ -1165,6 +1287,10 @@ async function getArticle(url, kv, cors) {
   if (!paths.length) return ok([], cors);
 
   const rows = await mapLimit(paths, 8, async (p) => {
+    if (svIsPath(p)) {
+      const time = await svValue(p, kv);
+      return { time: time == null ? 0 : time, objectId: p, url: p };
+    }
     const key = 'wa_' + await H('w', p);
     const row = await readObj(kv, key, true);
     const base = { time: Number(row && row.time) || 0 };
@@ -1196,8 +1322,13 @@ async function postArticle(request, kv, cors) {
   if (!path) return fail(400, 'missing_path', cors);
   if (!ART_TYPES.has(type)) return fail(400, 'bad_type', cors);
 
+  // 站点访问计数走自己的文档（见 postSiteView）：这里不能落到普通文章的读改写上
+  if (svIsPath(path)) return await postSiteView(path, kv, action, cors);
+
   const key = 'wa_' + await H('w', path);
-  const cur = (await readObj(kv, key)) || {};
+  // 这里不能用 readObj：它把读失败吞成 null，写回就把别人的计数清零了（总访问变两位数就是这么来的）。
+  // 读失败就让整个请求失败，前端显示「—」，下次再算。
+  const cur = (await kv.get(key, { type: 'json' })) || {};
   const row = { ...cur };
   row.time = Number(row.time) || 0;
 
@@ -1790,3 +1921,8 @@ export async function handleWaline(request, env, kv, url, cors, subPath) {
 export const __crypto = { md5, phpassCrypt, phpassHash, phpVerify, verifyPassword, bcryptVerify };
 // 调试/单测用：评论渲染与头像兜底（scripts/waline_render_test.mjs）
 export const __render = { renderComment, presentComment, defaultAvatar, normalizeEmojiSrc };
+// 调试/单测用：站点访问计数的实例内状态（攒批的账存在模块作用域里，用例之间要清）
+export const __siteViews = {
+  reset() { svDoc = null; svPending = { t: 0, days: {} }; svFlushAt = 0; svFlushP = null; svSeeded = false; },
+  flush: (kv) => svFlush(kv),
+};

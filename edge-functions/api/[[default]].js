@@ -1491,7 +1491,8 @@ async function postHomeBug(request, env, kv, cors) {
 const ADMIN_NAME = '姜酒';       // 首次认领用显示名，认领后钉死 uid（见 isAdmin）
 
 async function getStats(request, env, kv, cors) {
-  const pv = await kvJson(kv, 'pv', true);
+  // 强读：这两个数（尤其总浏览）是要拿去对账的，吃一次旧缓存就会显示成更小的数
+  const pv = await kvJson(kv, 'pv');
   const day = dayKey();
   const total = Number(pv && pv.t) || 0;
   const today = pv && pv.d === day ? (Number(pv.n) || 0) : 0;
@@ -1517,9 +1518,13 @@ async function postVisit(request, env, kv, cors) {
     pvFlushAt = now;
     try {
       const pv = await kvJson(kv, 'pv');
-      const total = (Number(pv && pv.t) || 0) + add;
-      const today = (pv && pv.d === day ? (Number(pv.n) || 0) : 0) + add;
-      pvCache = { t: total, d: day, n: today };
+      const seenT = Number(pv && pv.t) || 0;
+      const seenN = pv && pv.d === day ? (Number(pv.n) || 0) : 0;
+      // 边缘存储偶尔会回一份旧副本（弱一致）。本实例见过的最大值要记住：
+      // 拿旧值 + add 写回去，会把总浏览直接写小一截（看报那边 1800 → 28 就是这么来的）。
+      const baseT = pvCache ? Math.max(seenT, Number(pvCache.t) || 0) : seenT;
+      const baseN = pvCache && pvCache.d === day ? Math.max(seenN, Number(pvCache.n) || 0) : seenN;
+      pvCache = { t: baseT + add, d: day, n: baseN + add };
       await kv.put('pv', JSON.stringify(pvCache));
     } catch {
       pvPending += add;      // 这次没写成，下一次一起补
@@ -1528,8 +1533,10 @@ async function postVisit(request, env, kv, cors) {
     pvCache = { t: pvCache.t, d: day, n: 0 };
   }
   const base = pvCache || { t: 0, n: 0 };
+  // 跨过零点时把昨天的 n 当今天用会让「今日浏览」直接跳成昨天的数
+  const todayNow = (base.d === day ? (Number(base.n) || 0) : 0) + pvPending;
   const users = await kvNum(kv, 'usr_n', true);
-  return reply({ ok: true, users, today: (Number(base.n) || 0) + pvPending, total: (Number(base.t) || 0) + pvPending, day }, 200, cors);
+  return reply({ ok: true, users, today: todayNow, total: (Number(base.t) || 0) + pvPending, day }, 200, cors);
 }
 
 // ------------------------------------------------------------------ 管理员
@@ -1644,7 +1651,7 @@ async function getAdminOverview(request, env, kv, cors, url) {
   const users = Object.values(ix.u).filter((e) => e && e.u).map((e) => ({
     uid: String(e.u), name: String(e.n || ''), at: Number(e.at) || 0, seen: Number(e.seen) || 0, acct: e.a || null,
   })).sort((a, b) => (b.seen || b.at) - (a.seen || a.at));
-  const pv = await softly(() => kvJson(kv, 'pv', true), null);
+  const pv = await softly(() => kvJson(kv, 'pv'), null);
   const day = dayKey();
   const bugs = await softly(() => kvJson(kv, 'bug_idx', true), null);
   const usrN = await softly(() => kvNum(kv, 'usr_n', true), 0);
