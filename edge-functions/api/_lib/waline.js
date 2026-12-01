@@ -1172,6 +1172,14 @@ const SV_FLUSH_MS = 5000;
 const SV_KEEP_DAYS = 60;      // 每日明细留 60 天；更早的数已经算进 t 了
 const SV_SEED_DAYS = 12;      // 首次播种回捞多少天的旧键（旧键是 11-27 迁移后才有的，够用）
 
+// 历史基数：看报 2026-09-20 上线，到 2026-12-01 的每日计数之和 = 20416。
+// 这些数散在 72 个 wa_ 键里（每键一次 Blob 读 1~2 秒），边缘函数里回捞不完，
+// 但它们不会再变，所以一次算好写死；之后的总访问 = 这个基数 + 今天起的增量。
+// 复算：node scripts/qdby_site_history.mjs 2026-09-20 2026-12-01
+// 注意 SV_BASE_UNTIL 及更早的天不再参与累加，否则会和基数重复计算。
+const SV_BASE_UNTIL = '2026-12-01';
+const SV_BASE = 20416;
+
 const svIsPath = (p) => String(p || '').indexOf(SV_PREFIX) === 0;
 function svDayOf(p) {
   const hit = /^\/__qdby_site_views__\/day\/(\d{4}-\d{2}-\d{2})$/.exec(String(p || ''));
@@ -1180,13 +1188,17 @@ function svDayOf(p) {
 // 与主站 dayKey() 同口径：UTC+8 切日
 const svToday = (back = 0) => new Date(Date.now() + 8 * 3600e3 - back * 86400e3).toISOString().slice(0, 10);
 
-function svSumDays(days) {
-  let sum = 0;
-  for (const k of Object.keys(days || {})) sum += Number(days[k]) || 0;
-  return sum;
+// 文档里的 t 只放「历史基数之后」的增量。明细里早于基线的天跳过，避免同一笔算两遍。
+// 老文档（没有 hist 标记）的 t 是从被清零的两位数量起的，和 SV_BASE 那段历史重叠，一律不认。
+function svTailOf(doc) {
+  const days = (doc && doc.days) || {};
+  let tail = 0;
+  for (const k of Object.keys(days)) if (k > SV_BASE_UNTIL) tail += Number(days[k]) || 0;
+  const t = doc && doc.hist === SV_BASE_UNTIL ? (Number(doc.t) || 0) : 0;
+  return Math.max(t, tail);
 }
-// 总访问 = max(t, 每日之和)：明细还在，账就丢不了
-const svTotalOf = (doc) => Math.max(Number(doc && doc.t) || 0, svSumDays(doc && doc.days));
+// 总访问 = 历史基数 + 基数之后的增量：明细还在，账就丢不了
+const svTotalOf = (doc) => SV_BASE + svTailOf(doc);
 
 let svDoc = null;                        // 本实例最后写成的文档（给前端回近似值用）
 let svPending = { t: 0, days: {} };      // 还没落盘的增量
@@ -1209,8 +1221,10 @@ async function svSeed(kv) {
   });
   const days = {};
   list.forEach((d, i) => { if (rows[i] > 0) days[d] = rows[i]; });
-  const legacy = await readObj(kv, 'wa_' + await H('w', SV_PREFIX + 'total'), true);
-  const doc = { t: Math.max(Number(legacy && legacy.time) || 0, svSumDays(days)), days, at: Date.now() };
+  // 旧 wa_…/total 键不看：它正是被清零成两位数的那个，值没有参考意义
+  let t = 0;
+  for (const k of Object.keys(days)) if (k > SV_BASE_UNTIL) t += days[k];
+  const doc = { t, days, hist: SV_BASE_UNTIL, at: Date.now() };
   try { await kv.put(SV_KEY, JSON.stringify(doc)); } catch { /* 写不进也不影响这次读数 */ }
   return doc;
 }
@@ -1233,8 +1247,10 @@ async function svFlush(kv) {
       // 明细只留最近 SV_KEEP_DAYS 天：更早的已经算进 t，文档才不会越写越大
       const keys = Object.keys(days).sort();
       while (keys.length > SV_KEEP_DAYS) delete days[keys.shift()];
-      const t = svTotalOf(doc) + add.t;
-      const next = { t: Math.max(t, svSumDays(days)), days, at: Date.now() };
+      const t = svTailOf(doc) + add.t;
+      let tail = 0;
+      for (const k of Object.keys(days)) if (k > SV_BASE_UNTIL) tail += Number(days[k]) || 0;
+      const next = { t: Math.max(t, tail), days, hist: SV_BASE_UNTIL, at: Date.now() };
       await kv.put(SV_KEY, JSON.stringify(next));
       svDoc = next;
     } catch {
@@ -1248,7 +1264,14 @@ async function svFlush(kv) {
 
 async function svLoad(kv) {
   const doc = await svRead(kv);
-  if (doc) return doc;
+  if (doc) {
+    if (doc.hist === SV_BASE_UNTIL) return doc;
+    // 老文档的 t 是「从被清零的两位数重新长」的值，和 SV_BASE 覆盖的那段历史重叠：
+    // 归零一次，之后只长基线之后的增量。days 原样留着，往日查询还能看到真实值。
+    const next = { t: 0, days: doc.days || {}, hist: SV_BASE_UNTIL, at: Date.now() };
+    try { await kv.put(SV_KEY, JSON.stringify(next)); } catch { /* 写不进就按这份算，下次再试 */ }
+    return next;
+  }
   if (svSeeded) return svDoc;
   svSeeded = true;
   return await svSeed(kv);
@@ -1923,6 +1946,8 @@ export const __crypto = { md5, phpassCrypt, phpassHash, phpVerify, verifyPasswor
 export const __render = { renderComment, presentComment, defaultAvatar, normalizeEmojiSrc };
 // 调试/单测用：站点访问计数的实例内状态（攒批的账存在模块作用域里，用例之间要清）
 export const __siteViews = {
+  base: SV_BASE,
+  until: SV_BASE_UNTIL,
   reset() { svDoc = null; svPending = { t: 0, days: {} }; svFlushAt = 0; svFlushP = null; svSeeded = false; },
   flush: (kv) => svFlush(kv),
 };

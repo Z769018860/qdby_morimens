@@ -1084,7 +1084,14 @@ console.log('\n[18] 站点访问计数（看报首页 今日/总访问）：不�
   const WL = await import('../edge-functions/api/_lib/waline.js');
   const SV = WL.__siteViews;
   const TOTAL = '/__qdby_site_views__/total';
-  const DAY = '/__qdby_site_views__/day/2026-12-01';
+  // 基线之后的一天：SV.until 及更早的天已经算进历史基数，测试必须用「今天起」的日期，
+  // 否则总访问永远是「基数 + 0」，看不出计数有没有动。
+  const DAY_DATE = (() => {
+    const d = new Date(SV.until + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  })();
+  const DAY = '/__qdby_site_views__/day/' + DAY_DATE;
   const post = (c, p, body) => c('/waline/api/article', { method: 'POST', body: { path: p, type: 'time', action: 'inc', ...(body || {}) } });
   const getTime = async (c, p) => (await c('/waline/api/article?path=' + encodeURIComponent(p) + '&type=time')).json.data[0].time;
 
@@ -1095,21 +1102,31 @@ console.log('\n[18] 站点访问计数（看报首页 今日/总访问）：不�
     const call = makeCaller({ zjtt_kv: kv });
     const a = await post(call, TOTAL);
     const b = await post(call, DAY);
-    eq('总访问 +1', a.json.data[0].time, 1);
+    eq('总访问 = 历史基数 + 1', a.json.data[0].time, SV.base + 1);
     eq('今日访问 +1', b.json.data[0].time, 1);
-    eq('总访问没被两枪翻倍', await getTime(call, TOTAL), 1);
+    eq('总访问没被两枪翻倍', await getTime(call, TOTAL), SV.base + 1);
     eq('今日访问落盘后可读', kv._m.has('wapsv'), true);
   }
 
+  // 2) 文档被旧副本写小（t 掉到 1，明细还有 50）：读的时候按明细自愈
   // 2) 文档被旧副本写小（t 掉到 1，明细还有 50）：读的时候按明细自愈
   {
     SV.reset();
     const kv = fakeKV();
     const call = makeCaller({ zjtt_kv: kv });
-    kv._m.set('wapsv', JSON.stringify({ t: 1, days: { '2026-12-01': 50 }, at: Date.now() }));
-    eq('总访问按每日明细自愈', await getTime(call, TOTAL), 50);
+    kv._m.set('wapsv', JSON.stringify({ t: 1, days: { [DAY_DATE]: 50 }, at: Date.now() }));
+    eq('总访问按每日明细自愈', await getTime(call, TOTAL), SV.base + 50);
     const r = await post(call, TOTAL);
-    eq('自愈之后再 +1 也不会掉回去', r.json.data[0].time, 51);
+    eq('自愈之后再 +1 也不会掉回去', r.json.data[0].time, SV.base + 51);
+  }
+
+  // 2b) 老文档的 t（清零后重长的数）不能和基数重复加：只认 hist 标记之后的 t
+  {
+    SV.reset();
+    const kv = fakeKV();
+    const call = makeCaller({ zjtt_kv: kv });
+    kv._m.set('wapsv', JSON.stringify({ t: 999, days: { [DAY_DATE]: 3 }, at: Date.now() }));
+    eq('无 hist 的老 t 被忽略，只算基线之后的明细', await getTime(call, TOTAL), SV.base + 3);
   }
 
   // 3) 读失败时「这次别写」：不能把计数当成 0 写回 1
@@ -1123,19 +1140,20 @@ console.log('\n[18] 站点访问计数（看报首页 今日/总访问）：不�
     eq('读不到 → 503（前端显示「—」），而不是显示 1', bad.status, 503);
     kv.get = realGet;
     const ok = await post(call, TOTAL);
-    eq('恢复后两次打点都还在（没被清零重来）', ok.json.data[0].time, 2);
+    eq('恢复后两次打点都还在（没被清零重来）', ok.json.data[0].time, SV.base + 2);
   }
 
-  // 4) 首次播种：把旧实现散在 wa_ 键里的每日数捞回来（否则总访问会从两位数重新长）
+  // 4) 首次播种：只把「基线之后」的旧 wa_ 键捞回来，基线本身由常量兜住
+  //    （svSeed 只回捞最近 12 天，所以这里必须用真正的今天，不能用固定日期）
   {
     SV.reset();
     const kv = fakeKV();
-    kv._m.set('wa_' + sha('w:' + '/__qdby_site_views__/day/2026-12-01'), JSON.stringify({ time: 447 }));
-    kv._m.set('wa_' + sha('w:' + '/__qdby_site_views__/day/2026-11-30'), JSON.stringify({ time: 429 }));
+    const td = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+    kv._m.set('wa_' + sha('w:' + '/__qdby_site_views__/day/' + td), JSON.stringify({ time: 7 }));
     kv._m.set('wa_' + sha('w:' + TOTAL), JSON.stringify({ time: 28 }));
     const call = makeCaller({ zjtt_kv: kv });
-    eq('播种后总访问 = 历史每日之和', await getTime(call, TOTAL), 876);
-    eq('今日访问仍是当天自己的数', await getTime(call, DAY), 447);
+    eq('播种后总访问 = 历史基数 + 基线之后的天', await getTime(call, TOTAL), SV.base + 7);
+    eq('今日访问仍是当天自己的数', await getTime(call, '/__qdby_site_views__/day/' + td), 7);
   }
 
   // 5) 攒批：5 秒内的多次打点合并成一次写，落盘值不能少
@@ -1146,7 +1164,7 @@ console.log('\n[18] 站点访问计数（看报首页 今日/总访问）：不�
     for (let i = 0; i < 6; i++) await post(call, DAY);
     await SV.flush(kv);
     const doc = JSON.parse(kv._m.get('wapsv'));
-    eq('六次打点都算进当天', doc.days['2026-12-01'], 6);
+    eq('六次打点都算进当天', doc.days[DAY_DATE], 6);
     eq('总数按明细补齐', doc.t, 6);
   }
 }

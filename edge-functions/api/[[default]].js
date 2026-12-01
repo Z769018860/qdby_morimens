@@ -2149,7 +2149,9 @@ export async function onRequest(context) {
         //     整批 abort 导致一条索引都补不上；现在失败只记账，重放是幂等的
         // v31 站点访问计数（看报首页 今日/总访问）改成单文档攒批写，并靠每日明细自愈：
         //     v30 之前走 /article 的「强读 → +1 → 写回」，读失败被吞成 0 就把总访问清零了
-        ok: Boolean(store), service: 'zjtt', v: 31, runtime: 'edgeone',
+        // v32 总访问加回历史基数（2026-09-20 上线到 12-01 的每日之和 = 20416）：
+        //     每日键一直是完整的，被清零的只有 total 那一个键（详见 waline.js 的 SV_BASE）
+        ok: Boolean(store), service: 'zjtt', v: 32, runtime: 'edgeone',
         store: kind, pin, storeOk: Boolean(store),
         // KV 是否绑上单独报：默认不用 KV，绑了也不影响（除非 ZJTT_STORE=kv）
         kvBound: Boolean(kvBinding(env)), day: dayKey(),
