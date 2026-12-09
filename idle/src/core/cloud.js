@@ -36,6 +36,30 @@ export function account() {
   return { name, token };
 }
 
+/** 拿本机这张票去问一次服务端「还认不认」，顺带刷新昵称。
+    世界 Boss / 云存档偶尔会吃到 401，多数不是票坏了，而是服务端那边的会话缓存过期（7 天）
+    或者换了边缘节点。这种情况让玩家重新输密码太冤：核一次票就能接着用。
+    返回 { name, token }；票是真的废了（签名不对 / 账号没了）就返回 null。 */
+export async function recheck(opt) {
+  const acct = account();
+  if (!acct) return null;
+  try {
+    const r = await call('GET', '/waline/token', null, { ...opt, anon: true });
+    const u = (r.ok && r.json && r.json.data) || null;
+    if (!u || !u.objectId) return null;
+    const name = String(u.display_name || u.nick || '').replace(/@zjtt\.local$/i, '').trim() || acct.name;
+    const old = readJson('zjtt:authUser', {}) || {};
+    lsSet('zjtt:authUser', JSON.stringify({
+      ...old, id: u.objectId, name,
+      mail: u.email || old.mail || '', avatar: u.avatar || old.avatar || '',
+      url: u.url || old.url || '', token: acct.token,
+    }));
+    return { name, token: acct.token };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- 在游戏里登录 / 注册 ----------
 /* 世界 Boss 打的是全服共享的血池，必须登录；可它以前只显示一句「登录后参与」，
    玩家得自己回首页或跑去个人中心登录再进来 —— 手机上这一跳基本等于「这个功能打不开」。

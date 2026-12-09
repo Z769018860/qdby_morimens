@@ -58,7 +58,13 @@ export async function refresh(app, rerender) {
   rerender?.();
   await flushPending(app);
   try {
-    const j = await net.fetch();
+    let j = await net.fetch();
+    // 带了票却没回 me：先别当成「票失效」。拿这张票去服务端核一次（一分钟最多一次），
+    // 核得过说明只是它那边的会话缓存过期 / 换了边缘节点，立刻重拉一遍，玩家不会察觉。
+    if (j && j.ok && !j.me && Cloud.account() && !(wb.recheckAt && Date.now() - wb.recheckAt < 60000)) {
+      wb.recheckAt = Date.now();
+      if (await Cloud.recheck()) j = await net.fetch();
+    }
     if (j && j.ok) {
       wb.data = j; wb.at = Date.now();
       if (j.me) { applyServer(app.state, { ...j.me, week: j.week }); app.save(); }
@@ -85,12 +91,12 @@ export function wbossPage(app) {
   const left = live ? wbossHpLeft({ hp, hpMax }) : 1;
   const me = live ? live.me : null;
   const acct = Cloud.account();
-  // 票在不在（本机）和服务端认不认（live.me）是两件事：
-  //   · 有票但服务端没回 me → 票过期 / 换过签名密钥 / 本机只留了半份登录态，
-  //     这一页原来会当成「已同步」照常显示，玩家点挑战才被 401 打回来，只说一句「重新登录」却没入口；
-  //   · 没票 → 以前只有一句「登录后参与」的灰按钮，页面上根本没有登录入口，等于进不去。
-  // 现在两种都直接给一颗能点的按钮，就地登录（ui/login.js）。
-  const stale = !!(acct && live && !me);
+  // 票在不在（本机）和服务端认不认（live.me）是两件事，但**都没必要让玩家重新登录**：
+  //   · 没票 → 页面确实缺一个入口，给一颗「登录后参与」（就地登录，ui/login.js）；
+  //   · 有票、服务端这一跳没回 me → 以前渲染成「登录状态失效 · 重新登录」，可玩家的登录态
+  //     明明还在（首页头像昵称都在），凭什么再输一次密码？现在有票就直接当已登录：
+  //     次数先用本机记录顶着，真被服务端拒了，点在挑战时先拿这张票核一次（Cloud.recheck），
+  //     核得过就接着打。票过 90 天也不再算失效——后端 whoami 已经只验签名、不看过期。
   const tries = me ? Math.max(0, Math.min(WBOSS_DAILY, Number(me.tries) || 0)) : w.tries;
   const dmg = Math.max(w.dmg, me ? Number(me.dmg) || 0 : 0);
   const rank = me ? Number(me.rank) || 0 : 0;
@@ -103,11 +109,10 @@ export function wbossPage(app) {
 
   const status = wb.loading ? '正在同步…'
     : wb.err === 'not_logged_in' ? '登录后就能上榜'
-    : wb.err === 'need_login' ? '登录状态失效了，点「重新登录」补一张票'
+    : wb.err === 'need_login' ? '服务端的会话过期了：点挑战会自动拿本机的票续上，不用重新登录'
     : wb.err === 'not_found' ? '后端还没上线世界 Boss 接口（部署新版本后可用）'
     : wb.err === 'offline' ? '连不上后端（离线）：下面是本机记录，伤害不会上榜'
     : wb.err ? `同步失败：${esc(wb.err)}`
-    : stale ? `已同步 · ${new Date(wb.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} · 服务端不认这张票`
     : fromServer ? `已同步 · ${new Date(wb.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
     : '还没同步';
 
@@ -139,7 +144,6 @@ export function wbossPage(app) {
     <p class="hint">每周一只，全服打同一条血池：你打掉的伤害会实时从总量里扣，血池清零就提前结算。每次只打 ${WBOSS_ROUNDS} 回合，全队倒下则提前结束；按本期累计伤害排名发奖，周结算时血池没打空也照常结算。血池按上一期的参与人数伸缩（${fmt(WBOSS_HP_MIN)} 起）；每次伤害上限 ${fmt(capNow)}（血池的两成），超过了按上限记。</p>
     <div class="row">
       ${!acct ? `<button class="btn big gold" data-act="wboss-login">登录后参与</button>`
-        : stale ? `<button class="btn big gold" data-act="wboss-login">登录状态失效 · 重新登录</button>`
         : `<button class="btn big gold" data-act="wboss-go" ${tries > 0 && !over && !wb.loading && !app.wbBusy ? '' : 'disabled'}>${
           over ? '本期已结束' : app.wbBusy ? '出刀中…' : tries > 0 ? `挑战（今日剩 ${tries} 次）` : '今日次数已用完'}</button>`}
       <button class="btn" data-act="wboss-refresh" ${wb.loading ? 'disabled' : ''}>${wb.loading ? '同步中…' : '刷新血池'}</button>
@@ -147,8 +151,7 @@ export function wbossPage(app) {
     </div>
     <p class="hint">${status}${!acct
       ? '　（<b>需要登录本站账号</b>才能参与全服血池与排行——点上面的「登录后参与」就地登录，不用离开这一页）'
-      : stale ? '　（本机留着票，但服务端不认了：多半是太久没登录或换了设备。点「重新登录」补一张就能打）'
-      : '　（全服血池要在线才能打：次数与排名都以服务端为准）'}</p>
+      : '　（次数与排名以服务端为准；登录态直接沿用站点账号，过期了会自动续，不用重新登录）'}</p>
   </div></div>
   ${lastBox}
   <h3>本期排行 <small>${live ? `前 ${top.length} 名 / 共 ${live.players} 人` : '等待同步'}</small></h3>
@@ -173,10 +176,15 @@ export async function fight(app) {
   } catch (e) {
     return { err: e && e.message === 'not_logged_in' ? '还没登录：点页面上的「登录后参与」就能就地登录' : '连不上后端 —— 全服血池要在线才能打' };
   }
+  // 服务端说票不认：先拿本机这张票核一次（多半只是它那边的会话缓存过期），
+  // 核得过就再领一次；核不过才是票真废了，那时候才谈得上重新登录。
+  if (t && !t.ok && (t.error === 'need_login' || t.error === 'need_auth') && await Cloud.recheck()) {
+    try { t = await net.start(); } catch { t = null; }
+  }
   if (!t || !t.ok) {
     if (t && t.error === 'no_tries') { applyServer(s, { ...t.me, week: t.week }); return { err: '今天的次数已经用完了（以服务端为准）' }; }
     if (t && t.error === 'over') return { err: '这一期已经被打完了，等下一期' };
-    if (t && (t.error === 'need_login' || t.error === 'need_auth')) return { err: '登录状态过期了：点页面上的「重新登录」补一张票' };
+    if (t && (t.error === 'need_login' || t.error === 'need_auth')) return { err: '这张登录票在服务端已经失效了（不是这一页的问题）：去「更多 → 设置」或首页个人中心重新登录一次，回来接着打' };
     if (t && t.error === 'not_found') return { err: '后端还没上线世界 Boss 接口（等部署新版本）' };
     return { err: `领挑战失败：${(t && t.error) || '未知原因'}` };
   }

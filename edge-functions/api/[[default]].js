@@ -387,7 +387,8 @@ const b64urlToBytes = (text) => {
 };
 
 // 本地验票。老 Vercel Waline 签的票（无点、纯 hex）会在这里返回 null，交给回源兜底。
-async function verifySiteToken(env, kv, token) {
+// allowExpired：签名对就认，不看 payload.e 里那个 90 天期限（见 whoami 里的说明）。
+async function verifySiteToken(env, kv, token, allowExpired = false) {
   try {
     const dot = token.indexOf('.');
     if (dot <= 0) return null;
@@ -407,8 +408,8 @@ async function verifySiteToken(env, kv, token) {
     if (diff) return null;
     const payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(body)));
     if (!payload || !payload.u) return null;
-    if (Number(payload.e) && Number(payload.e) < Date.now()) return null;
-    return { uid: String(payload.u), name: str(payload.n || '', 40) };
+    if (!allowExpired && Number(payload.e) && Number(payload.e) < Date.now()) return null;
+    return { uid: String(payload.u), name: str(payload.n || '', 40), exp: Number(payload.e) || 0 };
   } catch {
     return null;
   }
@@ -436,7 +437,13 @@ async function whoami(request, env, kv) {
   // 而 EdgeOne 的边缘函数打不通自己的域名（实测 POST 登录拿到的票，回源验票永远拿不到
   // objectId，管理页于是永远停在「需要登录」，还要白等 2 秒）。票本来就是本站签的，
   // 密钥也在同一个 KV 里，直接验签就够了；下面保留回源，只为兼容别处签的老票。
-  const local = await verifySiteToken(env, kv, token);
+  //
+  // allowExpired：票里的 e 是 90 天期限，但**前端判断「有没有登录」只看 localStorage 里有没有票**，
+  // 所以过了 90 天站点上看起来还是登录状态（头像、昵称都在），只有真去打接口的玩法
+  // （世界 Boss、云存档、管理页）才突然 401 —— 玩家看到的就是「我明明登录了，它要我再登录一次」。
+  // 这张票是我方 HMAC 签的，签名对就说明 uid 是真的，过期只是「很久没回来」而不是「票是假的」，
+  // 所以这里不再按 e 拦：有效期只管签发时间，不管人还在不在。真要踢人得靠注销 / 换密钥。
+  const local = await verifySiteToken(env, kv, token, true);
   if (local) {
     const me = { ...local, token };
     await kv.put('sess_' + th, JSON.stringify({ uid: me.uid, name: me.name, at: Date.now() }));

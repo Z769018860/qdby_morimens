@@ -342,6 +342,21 @@ async function boot() {
   setTimeout(giftRun, 4000);
   walletBoot();
   window.addEventListener('storage', (e) => { if (e.key === WALLET_KEY && app.state) { walletSync(); app.refreshTop(); } });
+  // 别的标签页登录 / 登出（站点首页、个人中心都写在同一个键上）：不用刷新这一页，
+  // 直接接上新的登录态，顺手把云存档对一遍 —— 这就是「直接取登录态」该有的样子。
+  window.addEventListener('storage', (e) => {
+    if (e.key !== 'zjtt:authToken') return;
+    const acct = Cloud.account();
+    if (acct) {
+      toast(`已接上 ${acct.name || '本站账号'} 的登录态，正在同步云存档`, 3200);
+      render();
+      if (app.tab === 'wboss') WB.refresh(app, rerender);
+      cloudRun('first');
+    } else {
+      setCloud('nologin');
+      render();
+    }
+  });
   // 另一个标签页存档了：当前窗口在后台就先不管（回到前台时 onVisibility 会同步），在前台就立刻同步
   window.addEventListener('storage', (e) => { if (e.key === store.KEY && !document.hidden && !app.offlinePending) adoptNewerDisk(); });
   window.addEventListener('pagehide', () => { app.save(); store.flush(); cloudPush(true); });
@@ -830,7 +845,12 @@ export function show(tab) {
   v.hidden = tab === 'battle';
   if (tab !== 'battle') render();
   if (tab === 'arena') refreshArena();
-  if (tab === 'wboss') WB.enter(app, rerender);
+  if (tab === 'wboss') {
+    WB.enter(app, rerender);
+    // 启动时还没登录、后来才接上（别的标签页登录 / 门户账号异步到位）：进这一页就补一次云存档，
+    // 别让「世界 Boss 能打、云存档还停在未登录」这种半截状态留着。
+    if (Cloud.account() && app.cloud.status === 'nologin') cloudRun('first');
+  }
   setBg(tab);
   document.body.dataset.tab = tab;
   // 切页淡入，避免内容「啪」地整块换掉

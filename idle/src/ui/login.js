@@ -7,8 +7,9 @@ import { openModal, closeModal, toast } from './util.js';
 
 let pending = null;   // 这次登录成功后要做的事（重画页面 / 重拉血池），由 openLogin 的调用方给
 
-/** 开窗。**不检查本机有没有票**——票据过期 / 只留了半份时 account() 也是真值，
- *  那种情况正需要重新登录；页面只会在「没登录」或「服务端不认这张票」时才给这颗按钮。 */
+/** 开窗。**不检查本机有没有票**——页面只会在「本机没有票」时才给那颗按钮；
+ *  有票但服务端会话过期的情况不在这里处理：世界 Boss 点挑战时会先拿本机票核一次
+ *  （Cloud.recheck），核得过就直接接着打，不让玩家重新输密码。 */
 export function openLogin(onDone) {
   pending = onDone || null;
   openModal(`<h3>登录本站账号</h3>
