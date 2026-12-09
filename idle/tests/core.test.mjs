@@ -2187,6 +2187,83 @@ test('云端上传：装不下时先压扁 / 压缩再传；服务端不认压�
   }
 });
 
+/* ---------- 登录态与世界 Boss 的就地登录 ----------
+   世界 Boss 页原来用「票据 + 昵称两个键都在、还能拼出名字」判断有没有登录，
+   于是昵称那次写入失败（同源存档占满配额时 store.set 是静默失败的）或者存成裸字符串的浏览器
+   会被判成没登录，按钮永远是灰的「登录后参与」，页面上又没有登录入口 —— 玩家直接进不去。 */
+test('登录态：只要票据在就算登录；昵称解析不出来也不当成没登录', async () => {
+  const C = await import('../src/core/cloud.js');
+  const old = globalThis.localStorage;
+  const mem = {};
+  globalThis.localStorage = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+    removeItem: (k) => { delete mem[k]; },
+  };
+  try {
+    assert.equal(C.account(), null, '什么都没有就是没登录');
+    mem['zjtt:authToken'] = JSON.stringify('tok');          // 只有票，昵称没写进去
+    assert.deepEqual(C.account(), { name: '', token: 'tok' });
+    mem['zjtt:authToken'] = 'tok-bare';                     // 老版本存成裸字符串（不是合法 JSON）
+    assert.deepEqual(C.account(), { name: '', token: 'tok-bare' });
+    mem['zjtt:authToken'] = JSON.stringify('tok');
+    mem['zjtt:authUser'] = '张三';                          // 昵称也存成了裸字符串，JSON.parse 不了
+    assert.equal(C.account().token, 'tok');
+    assert.equal(C.account().name, '', '名字拿不到就留空，别据此判成没登录');
+    mem['zjtt:authUser'] = JSON.stringify({ name: '张三', mail: 'x@zjtt.local' });
+    assert.deepEqual(C.account(), { name: '张三', token: 'tok' });
+    mem['zjtt:authToken'] = '""';                           // 退出登录后留下的空票
+    assert.equal(C.account(), null);
+  } finally { globalThis.localStorage = old; }
+});
+
+test('就地登录 / 注册：走 waline 接口换票，写回和首页同一对键', async () => {
+  const C = await import('../src/core/cloud.js');
+  const old = { ls: globalThis.localStorage, f: globalThis.fetch };
+  const mem = {};
+  globalThis.localStorage = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+    removeItem: (k) => { delete mem[k]; },
+  };
+  const seen = [];
+  const res = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json' } });
+  globalThis.fetch = async (url, opt = {}) => {
+    const u = String(url);
+    if (u.endsWith('/health')) return res({ service: 'zjtt' });
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    seen.push({ u, body });
+    if (u.endsWith('/waline/user')) return res({ errno: 0, data: { objectId: 7 } });
+    if (u.endsWith('/waline/token')) {
+      // 密码错的样子：Waline 用 errno 1000 表示「没这个号 / 密码不对」
+      if (body.password !== 'pass1234') return res({ errno: 1000, errmsg: '' });
+      return res({ errno: 0, data: { objectId: 7, display_name: '小明', email: 'xm@zjtt.local', token: 'tk-1' } });
+    }
+    return res({ ok: false, error: 'not_found' }, 404);
+  };
+  try {
+    const a = await C.registerWith('小明', 'pass1234');
+    assert.equal(a.token, 'tk-1');
+    assert.equal(JSON.parse(mem['zjtt:authToken']), 'tk-1', '票据写进和首页同一个键');
+    assert.equal(JSON.parse(mem['zjtt:authUser']).name, '小明');
+    assert.deepEqual(C.account(), { name: '小明', token: 'tk-1' });
+    assert.ok(seen.some((x) => x.u.endsWith('/waline/user')), '注册先建号');
+    assert.ok(seen.some((x) => x.u.endsWith('/waline/token')), '再登录换票');
+    // 全角 / 首尾空格会自动归一再提交
+    assert.equal(C.normalizeName('　Ａlice '), 'Alice');
+    // 名字不合规、密码太短在本地就挡掉，一个请求都不发
+    const n0 = seen.length;
+    await assert.rejects(() => C.loginWith('a', 'pass1234'), (e) => e.code === 'bad_name');
+    await assert.rejects(() => C.loginWith('小明', '123'), (e) => e.code === 'shortPass');
+    assert.equal(seen.length, n0, '本地校验失败不打接口');
+    // 密码错：抛带中文提示的错误
+    await assert.rejects(() => C.loginWith('小明', 'wrong-pass'), (e) => /密码/.test(e.zh));
+  } finally {
+    globalThis.localStorage = old.ls;
+    globalThis.fetch = old.f;
+  }
+});
+
 /* ---------- 超限：叠满 99 后的无限成长 ---------- */
 import { overdriveUp } from '../src/core/game.js';
 import { overdriveCost, overdriveAmp, overdriveStatPct, baseStats as baseStats2 } from '../src/core/stats.js';

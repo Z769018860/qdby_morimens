@@ -1528,14 +1528,14 @@ function cloudCard(app) {
   const dirty = acct && sync && sync.acct === acct.name && (app.state.rev || 0) > (sync.rev || 0);
   let kb = 0;
   try { kb = Math.round(JSON.stringify(app.state).length / 1024); } catch { kb = 0; }
-  return `<div class="banner-card"><h3>云端存档 <small>${acct ? `账号：${esc(acct.name)}` : '未登录'}</small></h3>
+  return `<div class="banner-card"><h3>云端存档 <small>${acct ? `账号：${esc(acct.name || '已登录')}` : '未登录'}</small></h3>
     ${acct ? `<p>状态：<b>${st}</b>${dirty && c.status === 'ok' ? '（有新改动，稍后自动上传）' : ''}</p>
       <label class="snd"><input type="checkbox" data-cloud-auto ${cfg.auto ? 'checked' : ''}> 自动同步（登录后每次改动自动上传，进游戏时自动拉取）</label>
       <div class="row"><button class="btn gold" data-act="cloud-sync" ${c.busy ? 'disabled' : ''}>立即同步</button><button class="btn" data-act="cloud-pull">用云端存档覆盖本机</button></div>
       <p class="hint">同步前建议先备份：<button class="btn sm" data-act="export">导出本机存档</button></p>
       <p class="hint">本机存档 ${kb} KB。（服务端单条上限 480KB；超过 400KB 会自动压缩后上传，装备堆到几千件也不会卡住同步。）</p>`
     : `<p>登录本站账号后，挂机前夜的<b>整份进度</b>会自动存到云端，换手机 / 电脑登录同一个账号就能接着玩。</p>
-      <div class="row"><a class="btn gold" href="../profile.html">去登录 / 注册</a></div>`}
+      <div class="row"><button class="btn gold" data-act="cloud-login">登录 / 注册</button><a class="btn" href="../profile.html">个人中心</a></div>`}
     <p class="hint">云端存的是整份游戏进度（角色、装备、关卡、抽卡记录……）。两台设备都玩过时，进游戏会让你选用哪一份，<b>不会悄悄覆盖</b>。个人中心的「云端档案」只同步积分和最高分，和这份不是一回事。浏览器清数据前，也可以在下面「导出存档」留一份。</p></div>`;
 }
 

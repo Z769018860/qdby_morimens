@@ -34,6 +34,7 @@ import * as LK from './ui/luck.js';
 import * as TREE from './ui/tree.js';
 import * as DEN from './ui/den.js';
 import * as WB from './ui/wboss.js';
+import { openLogin, submitLogin } from './ui/login.js';
 import * as AF from './ui/affinity.js';
 import { affTick, giveGift, buyGift } from './core/affinity.js';
 import {
@@ -1592,6 +1593,12 @@ function onAct(e) {
     }
     case 'weekly-claim': { const r = claimWeekly(s, d, +el.dataset.i, weeklyState(s).tier || 1); if (r) { sound.play('ach'); toast(`领取成功：唤醒券+${r.tickets} 金币+${r.gold}${r.items.length ? ' 装备+1' : ''}${r.orders?.length ? ' 钥令+1' : ''}`); if (r.orders?.length) P.showOrders(app, r.orders); rerender(); } break; }
     /* ---------------- 世界 Boss（全服共享血池） ---------------- */
+    /* 就地登录：没票 / 票失效时，世界 Boss 页上那颗按钮走这里（ui/login.js）。
+       登录成功后重画一次并立刻重拉血池（refresh 会绕过 enter 的 15 秒缓存），
+       顺手把云存档对一遍——第一次登录的人本机多半有进度，得让它传上去。 */
+    case 'wboss-login': openLogin(() => { render(); WB.refresh(app, rerender); cloudRun('first'); }); break;
+    case 'cloud-login': openLogin(() => { render(); cloudRun('first'); }); break;
+    case 'login-go': submitLogin(el.dataset.mode === 'register' ? 'register' : 'login'); break;
     case 'wboss-go': {
       // 打这一刀要先向服务端领票（扣次数 + 拿 seed），所以是异步的：
       // 领到之前先把按钮按住（wbBusy），免得连点两下发两次 start 把次数白扣掉。

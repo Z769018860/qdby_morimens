@@ -85,6 +85,12 @@ export function wbossPage(app) {
   const left = live ? wbossHpLeft({ hp, hpMax }) : 1;
   const me = live ? live.me : null;
   const acct = Cloud.account();
+  // 票在不在（本机）和服务端认不认（live.me）是两件事：
+  //   · 有票但服务端没回 me → 票过期 / 换过签名密钥 / 本机只留了半份登录态，
+  //     这一页原来会当成「已同步」照常显示，玩家点挑战才被 401 打回来，只说一句「重新登录」却没入口；
+  //   · 没票 → 以前只有一句「登录后参与」的灰按钮，页面上根本没有登录入口，等于进不去。
+  // 现在两种都直接给一颗能点的按钮，就地登录（ui/login.js）。
+  const stale = !!(acct && live && !me);
   const tries = me ? Math.max(0, Math.min(WBOSS_DAILY, Number(me.tries) || 0)) : w.tries;
   const dmg = Math.max(w.dmg, me ? Number(me.dmg) || 0 : 0);
   const rank = me ? Number(me.rank) || 0 : 0;
@@ -97,9 +103,11 @@ export function wbossPage(app) {
 
   const status = wb.loading ? '正在同步…'
     : wb.err === 'not_logged_in' ? '登录后就能上榜'
+    : wb.err === 'need_login' ? '登录状态失效了，点「重新登录」补一张票'
     : wb.err === 'not_found' ? '后端还没上线世界 Boss 接口（部署新版本后可用）'
     : wb.err === 'offline' ? '连不上后端（离线）：下面是本机记录，伤害不会上榜'
     : wb.err ? `同步失败：${esc(wb.err)}`
+    : stale ? `已同步 · ${new Date(wb.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} · 服务端不认这张票`
     : fromServer ? `已同步 · ${new Date(wb.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
     : '还没同步';
 
@@ -130,12 +138,17 @@ export function wbossPage(app) {
     <div class="seq">${e.skills.map((x) => `<span>${esc(x.name)}</span>`).join('')}</div>
     <p class="hint">每周一只，全服打同一条血池：你打掉的伤害会实时从总量里扣，血池清零就提前结算。每次只打 ${WBOSS_ROUNDS} 回合，全队倒下则提前结束；按本期累计伤害排名发奖，周结算时血池没打空也照常结算。血池按上一期的参与人数伸缩（${fmt(WBOSS_HP_MIN)} 起）；每次伤害上限 ${fmt(capNow)}（血池的两成），超过了按上限记。</p>
     <div class="row">
-      <button class="btn big gold" data-act="wboss-go" ${acct && tries > 0 && !over && !wb.loading && !app.wbBusy ? '' : 'disabled'}>${
-        !acct ? '登录后参与' : over ? '本期已结束' : app.wbBusy ? '出刀中…' : tries > 0 ? `挑战（今日剩 ${tries} 次）` : '今日次数已用完'}</button>
+      ${!acct ? `<button class="btn big gold" data-act="wboss-login">登录后参与</button>`
+        : stale ? `<button class="btn big gold" data-act="wboss-login">登录状态失效 · 重新登录</button>`
+        : `<button class="btn big gold" data-act="wboss-go" ${tries > 0 && !over && !wb.loading && !app.wbBusy ? '' : 'disabled'}>${
+          over ? '本期已结束' : app.wbBusy ? '出刀中…' : tries > 0 ? `挑战（今日剩 ${tries} 次）` : '今日次数已用完'}</button>`}
       <button class="btn" data-act="wboss-refresh" ${wb.loading ? 'disabled' : ''}>${wb.loading ? '同步中…' : '刷新血池'}</button>
       <button class="btn" data-act="monster" data-id="${boss.id}">查看出招</button>
     </div>
-    <p class="hint">${status}${acct ? '　（全服血池要在线才能打：次数与排名都以服务端为准）' : '　（<b>需要登录本站账号</b>才能参与全服血池与排行）'}</p>
+    <p class="hint">${status}${!acct
+      ? '　（<b>需要登录本站账号</b>才能参与全服血池与排行——点上面的「登录后参与」就地登录，不用离开这一页）'
+      : stale ? '　（本机留着票，但服务端不认了：多半是太久没登录或换了设备。点「重新登录」补一张就能打）'
+      : '　（全服血池要在线才能打：次数与排名都以服务端为准）'}</p>
   </div></div>
   ${lastBox}
   <h3>本期排行 <small>${live ? `前 ${top.length} 名 / 共 ${live.players} 人` : '等待同步'}</small></h3>
@@ -153,16 +166,17 @@ export async function fight(app) {
   const s = app.state, d = app.data;
   const slugs = teamSlugsFor(s, 'wboss');
   if (!slugs || !slugs.length) return { err: '还没有出战阵容：先去队伍页配一队' };
+  if (!Cloud.account()) return { err: '还没登录：点页面上的「登录后参与」就能就地登录' };
   let t;
   try {
     t = await net.start();
   } catch (e) {
-    return { err: e && e.message === 'not_logged_in' ? '先登录本站账号' : '连不上后端 —— 全服血池要在线才能打' };
+    return { err: e && e.message === 'not_logged_in' ? '还没登录：点页面上的「登录后参与」就能就地登录' : '连不上后端 —— 全服血池要在线才能打' };
   }
   if (!t || !t.ok) {
     if (t && t.error === 'no_tries') { applyServer(s, { ...t.me, week: t.week }); return { err: '今天的次数已经用完了（以服务端为准）' }; }
     if (t && t.error === 'over') return { err: '这一期已经被打完了，等下一期' };
-    if (t && (t.error === 'need_login' || t.error === 'need_auth')) return { err: '登录状态过期了，重新登录后再来' };
+    if (t && (t.error === 'need_login' || t.error === 'need_auth')) return { err: '登录状态过期了：点页面上的「重新登录」补一张票' };
     if (t && t.error === 'not_found') return { err: '后端还没上线世界 Boss 接口（等部署新版本）' };
     return { err: `领挑战失败：${(t && t.error) || '未知原因'}` };
   }
@@ -199,7 +213,8 @@ export async function report(app, dmg, seed, rerender) {
   if (err === 'over') { toast('这一期已经被打完了，等下一期', 4200); refresh(app, rerender); return; }
   if (!noRetry.has(err)) {
     wb.pending = { seed, dmg, at: Date.now() };
-    toast(`伤害没传上去（${err === 'offline' ? '连不上后端' : err}）——先记在本机，下次打开这一页会补记`, 4800);
+    const zh = { offline: '连不上后端', need_login: '登录状态失效了（重新登录后还能补记）' }[err] || err;
+    toast(`伤害没传上去（${zh}）——先记在本机，下次打开这一页会补记`, 4800);
   } else {
     toast(err === 'bad_ticket' || err === 'ticket_expired' ? '这一刀的凭证过期了，伤害没记上'
       : err === 'need_update' ? '页面是旧版本，刷新一下再打'
@@ -225,7 +240,7 @@ export async function claim(app, week, rerender) {
       <p>${rwLine(got)}${rw.killed ? '<br><em class="new">血池被打空：全体参与者额外奖励已一并发放</em>' : ''}</p>
       <div class="row"><button class="btn gold" data-act="close">收下</button></div>`, 'wide');
   } catch (e) {
-    toast(e && e.message === 'not_logged_in' ? '先登录本站账号' : `领奖失败：${(e && e.message) || '网络'}`, 4200);
+    toast(e && e.message === 'not_logged_in' ? '还没登录：点页面上的「登录后参与」就能就地登录' : `领奖失败：${(e && e.message) || '网络'}`, 4200);
   }
   rerender?.();
 }

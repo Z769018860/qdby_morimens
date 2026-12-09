@@ -20,13 +20,81 @@ const lsSet = (k, v) => { try { globalThis.localStorage?.setItem(k, v); } catch 
 const readJson = (k, d) => { const v = lsGet(k); if (v == null) return d; try { return JSON.parse(v); } catch { return d; } };
 
 // ---------- 登录状态：和首页 / 个人中心同源，直接读它们存的 token ----------
+/* 只认「token 在」就算登录，昵称只用来显示（拿不到就是空字符串，服务端那边有真名）。
+   以前要求「token 和 authUser 都齐、还能拼出名字」才算登录，于是这几种浏览器会被判成没登录：
+     · authUser 被清掉 / 只写了一半 —— localStorage 配额满时 store.set 是静默失败的，
+       而本站同源下堆着十几个游戏的存档，这种情况真的会碰上；
+     · 老版本 / 别的页面把 token 存成了没包引号的裸字符串，JSON.parse 失败 → authUser 也读不出来。
+   世界 Boss 那一页原来就靠这个返回值决定「登录后参与」能不能点，误判就等于永远进不去。 */
 export function account() {
-  const token = readJson('zjtt:authToken', '') || lsGet('zjtt:authToken') || '';
-  const u = readJson('zjtt:authUser', null);
-  if (!token || !u) return null;
-  const raw = u.name || u.display_name || u.nick || u.username || u.email || '';
-  const name = String(raw).replace(/@zjtt\.local$/i, '').trim();
-  return name ? { name, token: String(token) } : null;
+  const raw = readJson('zjtt:authToken', '') || lsGet('zjtt:authToken') || '';
+  const token = String(raw).replace(/^"+|"+$/g, '').trim();
+  if (!token) return null;
+  const u = readJson('zjtt:authUser', null) || {};
+  const n = u.name || u.display_name || u.nick || u.username || u.email || '';
+  const name = String(n).replace(/@zjtt\.local$/i, '').trim();
+  return { name, token };
+}
+
+// ---------- 在游戏里登录 / 注册 ----------
+/* 世界 Boss 打的是全服共享的血池，必须登录；可它以前只显示一句「登录后参与」，
+   玩家得自己回首页或跑去个人中心登录再进来 —— 手机上这一跳基本等于「这个功能打不开」。
+   这里把首页那套「用户名 → <name>@zjtt.local 伪邮箱」搬一份就近登录，写的是完全相同的那两个
+   localStorage 键（js/auth.js 的 persist()、src/pages/index.html 的内联版，改这里要三处一起改）。 */
+const DOMAIN = 'zjtt.local';
+const NAME_RE = /^[\p{L}\p{N}_\-·]+$/u;
+export const normalizeName = (raw) => String(raw == null ? '' : raw)
+  .normalize('NFKC')
+  .replace(/[\u00AD\u200B-\u200F\u2028\u2029\u2060\uFEFF]/g, '')
+  .replace(/[\u0000-\u001F\u007F]/g, '')
+  .trim();
+const mailOf = (name) => { const s = normalizeName(name); return s.includes('@') ? s : `${s.toLowerCase()}@${DOMAIN}`; };
+const NAME_ERR = { tooShort: '用户名至少 2 个字', tooLong: '用户名最多 20 个字', badChar: '用户名只能用中文、字母、数字和 _ - ·' };
+
+function checkName(name) {
+  const s = normalizeName(name);
+  if (s.length < 2) return NAME_ERR.tooShort;
+  if (s.length > 20) return NAME_ERR.tooLong;
+  if (!NAME_RE.test(s)) return NAME_ERR.badChar;
+  return '';
+}
+const fail = (code, zh) => { const e = new Error(code); e.code = code; e.zh = zh; return e; };
+
+function persistAccount(u) {
+  const clean = {
+    id: u.objectId, token: u.token, mail: u.email,
+    name: u.display_name || String(u.email || '').replace(new RegExp(`@${DOMAIN}$`, 'i'), ''),
+    avatar: u.avatar || '', url: u.url || '', created: u.createdAt || '',
+  };
+  if (!clean.token) throw fail('bad_reply', '服务端没给票据，稍后再试');
+  lsSet('zjtt:authToken', JSON.stringify(clean.token));
+  lsSet('zjtt:authUser', JSON.stringify(clean));
+  return clean;
+}
+
+/** 登录：成功后 token 与昵称写进和首页同一对键，云存档 / 排行榜立刻跟着生效 */
+export async function loginWith(name, pass) {
+  const bad = checkName(name);
+  if (bad) throw fail('bad_name', bad);
+  if (String(pass || '').length < 6) throw fail('shortPass', '密码至少 6 位');
+  const r = await call('POST', '/waline/token', { email: mailOf(name), password: pass }, { anon: true });
+  const j = (r && r.json) || {};
+  if (!j || j.errno) throw fail(String(j && j.errmsg) || 'bad_auth', '用户名或密码不对');
+  return persistAccount(j.data || {});
+}
+
+/** 注册并登录：同名由服务端的唯一约束挡住，不会出现两个一样的名字 */
+export async function registerWith(name, pass) {
+  const bad = checkName(name);
+  if (bad) throw fail('bad_name', bad);
+  if (String(pass || '').length < 6) throw fail('shortPass', '密码至少 6 位');
+  const clean = normalizeName(name);
+  const r = await call('POST', '/waline/user', { email: mailOf(clean), password: pass, name: clean, url: '' }, { anon: true });
+  const j = (r && r.json) || {};
+  if (!j || j.errno) throw fail(String(j && j.errmsg) || 'bad_user', /USER_EXIST/i.test(String(j && j.errmsg))
+    ? '这个名字已经有人用了，换个名字或直接登录'
+    : '注册失败，换个名字再试');
+  return loginWith(clean, pass);
 }
 
 export const config = () => ({ auto: true, ...(readJson(CFG_KEY, {}) || {}) });
