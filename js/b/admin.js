@@ -1199,6 +1199,7 @@ const CACHE = 'site:stats';       // 上一次拿到的数字
 const TTL = 60e3;
 const LIVE = 'site:api';          // 探测结果：{ base, at, v, store, storeOk }
 const LIVE_TTL = 10 * 60e3;
+let probing = null;               // 在飞的那次探活
 
 // GitHub Pages 那份镜像没有自己的后端。但 EdgeOne 那套函数回了 CORS
 // （Access-Control-Allow-Origin 回显请求方，OPTIONS 也放行 Authorization），
@@ -1258,20 +1259,26 @@ async function probe(force = false) {
     const hit = liveCache();
     if (hit) return hit.base;
   }
-  for (const b of candidates()) {
-    try {
-      const r = await fetchT(b + '/health', { headers: { Accept: 'application/json' } }, 6000);
-      const j = await r.json().catch(() => null);
-      if (j && j.service === 'zjtt') {
-        store.set(LIVE, {
-          base: b, at: Date.now(), v: Number(j.v) || 0,
-          store: String(j.store || ''), storeOk: !!j.storeOk,
-        });
-        return b;
-      }
-    } catch { /* 试下一个 */ }
-  }
-  return '';
+  // 同一页里统计、榜单、账号会同时探活：在飞的那次直接复用，
+  // 否则一次首屏就是好几个 /health 各等 1~2 秒（2026-12-10）
+  if (probing) return probing;
+  probing = (async () => {
+    for (const b of candidates()) {
+      try {
+        const r = await fetchT(b + '/health', { headers: { Accept: 'application/json' } }, 6000);
+        const j = await r.json().catch(() => null);
+        if (j && j.service === 'zjtt') {
+          store.set(LIVE, {
+            base: b, at: Date.now(), v: Number(j.v) || 0,
+            store: String(j.store || ''), storeOk: !!j.storeOk,
+          });
+          return b;
+        }
+      } catch { /* 试下一个 */ }
+    }
+    return '';
+  })();
+  try { return await probing } finally { probing = null }
 }
 
 // 后端版本 + 存储状态。管理页用它区分「函数没部署」和「你没权限」——

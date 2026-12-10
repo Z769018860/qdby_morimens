@@ -430,7 +430,7 @@ dialog.sheet::backdrop{background:rgba(17,24,39,.38); backdrop-filter:blur(2px)}
   .links{grid-template-columns:1fr 1fr}
 }
 </style>
-<meta name="build" content="a19ef01585">
+<meta name="build" content="b745daf38d">
 <style id="zj-lite">
 @media (pointer:coarse), (max-width:720px){
   *, *::before, *::after, ::backdrop{-webkit-backdrop-filter:none !important; backdrop-filter:none !important}
@@ -1546,10 +1546,14 @@ html{-webkit-tap-highlight-color:transparent}
   function apiBase() {
     return apiLive() || apiCandidates()[0] || '';
   }
-  // 探一次活的后端，结果缓存 10 分钟
+  // 探一次活的后端，结果缓存 10 分钟。
+  // 页面打开时评分 / 榜单 / 统计会同时来问，以前每次都会各打一遍 /health
+  // （边缘一个来回 1~2 秒，5 个请求里 4 个是纯浪费），这里把在飞的那次复用出去。
+  var probing = null;
   function probeApi() {
     var hit = apiLive();
     if (hit) return Promise.resolve(hit);
+    if (probing) return probing;
     var list = apiCandidates();
     var i = 0;
     function next() {
@@ -1564,7 +1568,8 @@ html{-webkit-tap-highlight-color:transparent}
         })
         .catch(next);
     }
-    return next();
+    probing = next().then(function (b) { probing = null; return b; }, function () { probing = null; return ''; });
+    return probing;
   }
   function deviceId() {
     var id = read('zjtt:did', '');
@@ -1976,14 +1981,15 @@ html{-webkit-tap-highlight-color:transparent}
         counted = sessionStorage.getItem(k) === '1';
         sessionStorage.setItem(k, '1');
       } catch (e) { /* 无痕模式：照发 */ }
-      return (counted ? Promise.resolve(null) : post('/visit', { p: location.pathname }).catch(function () { return null; }))
-        .then(function (j) {
-          if (j && j.ok) { show(j); write(CACHE, j); return null; }
-          return fetch(base + '/stats', { headers: { Accept: 'application/json' } })
-            .then(function (r) { return r.json(); })
-            .then(function (n) { if (n && n.ok) { show(n); write(CACHE, n); } })
-            .catch(function () { /* 后端没上线就保留上次的数 */ });
-        });
+      // 打点和取数互不依赖，一起发：以前是先等 /visit 回来再问 /stats，白白多等一个来回
+      var pVisit = counted ? Promise.resolve(null) : post('/visit', { p: location.pathname }).catch(function () { return null; });
+      var pStats = fetch(base + '/stats', { headers: { Accept: 'application/json' } })
+        .then(function (r) { return r.json(); })
+        .catch(function () { return null; });
+      return Promise.all([pVisit, pStats]).then(function (res) {
+        var j = res[0], n = res[1], best = (j && j.ok) ? j : n;
+        if (best && best.ok) { show(best); write(CACHE, best); }
+      });
     }).catch(function () {});
   })();
 })();
@@ -2028,5 +2034,32 @@ if ('serviceWorker' in navigator) {
   });
 }
 </script>
+<script>(function(){
+  if(!window.fetch||!navigator.onLine)return;
+  try{var c=navigator.connection;if(c&&(c.saveData||/2g/i.test(c.effectiveType||'')))return}catch(e){}
+  var done={},n=0,MAX=3,t=0;
+  function warm(p){
+    if(!p||n>=MAX||done[p])return;
+    done[p]=1;n++;
+    try{fetch(p,{headers:{'X-Prefetch':'1'},credentials:'same-origin'}).catch(function(){})}catch(e){}
+  }
+  function pick(a){
+    if(!a||a.target==='_blank'||a.hasAttribute('download'))return'';
+    var href=a.getAttribute('href')||'';
+    if(!href||href.charAt(0)==='#'||/^(?:mailto|tel|javascript):/i.test(href))return'';
+    var u;try{u=new URL(a.href,location.href)}catch(e){return''}
+    if(u.origin!==location.origin||!/\.html$/.test(u.pathname))return'';
+    if(u.pathname===location.pathname)return'';
+    return u.pathname;
+  }
+  function over(e){
+    var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+    if(!a)return;
+    var p=pick(a);if(!p)return;
+    clearTimeout(t);t=setTimeout(function(){warm(p)},120);
+  }
+  document.addEventListener('pointerover',over,{passive:true});
+  document.addEventListener('focusin',over);
+})();</script>
 </body>
 </html>

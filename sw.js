@@ -11,7 +11,7 @@
 // 预缓存不放在 install 里：那会让「装上」这个动作被 400KB 的下载拖住，
 // 期间页面还不受控。这里改成 activate 之后在后台慢慢填——当前页先受控，
 // 等它填完，之后切页就都是本地读取了。
-const VERSION = 'a19ef01585';
+const VERSION = 'b745daf38d';
 const CACHE = 'zjtt-' + VERSION;
 // 用户主动「下载离线包」写进这里：独立命名、activate 时不清理，重装浏览器才没
 const OFFLINE = 'zjtt-offline-v1';
@@ -29,6 +29,27 @@ const PRECACHE = [
   "data/boot.json"
 ];
 
+// 只读接口的本地缓存。以前 /api/ 一律直连：首页要打 5 个接口（health / board /
+// stats / ratings / reviews），边缘每个来回 1~2 秒，二次打开也一样慢。
+// 这些响应都是「大家看同一份」的公共数据，没有个性化内容，缓存一份完全没问题；
+// 点赞数、留言板、账号、后台一律不进这张表（下面 apiTtl 返回 0 就是直连）。
+// 命名不带版本号：发版不清它，否则每次上线用户都得重新等一遍接口。
+const API = 'zjtt-api-v1';
+const API_MAX = 80;
+const API_RULES = [
+  [/^\/api\/health$/, 60e3],
+  [/^\/api\/stats$/, 120e3],
+  [/^\/api\/board$/, 180e3],
+  [/^\/api\/home\/ratings$/, 60e3],
+  [/^\/api\/home\/reviews$/, 120e3],
+  [/^\/api\/llsongs$/, 300e3],
+  [/^\/api\/puzzles$/, 60e3],
+];
+function apiTtl(pathname) {
+  for (const [re, ttl] of API_RULES) if (re.test(pathname)) return ttl;
+  return 0;
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
 });
@@ -39,7 +60,7 @@ self.addEventListener('activate', (event) => {
     // 老版本的缓存删掉之前，先把里面的图片搬进持久图片缓存，免得升级后全部重下
     try {
       const img = await caches.open(IMG);
-      for (const k of keys.filter((k) => k.startsWith('zjtt-') && k !== CACHE && k !== OFFLINE && k !== IMG && !k.startsWith('zjtt-img'))) {
+      for (const k of keys.filter((k) => k.startsWith('zjtt-') && k !== CACHE && k !== OFFLINE && k !== IMG && k !== API && !k.startsWith('zjtt-img') && !k.startsWith('zjtt-api'))) {
         const old = await caches.open(k);
         for (const rq of await old.keys()) {
           if (!IMG_RE.test(new URL(rq.url).pathname)) continue;
@@ -50,7 +71,7 @@ self.addEventListener('activate', (event) => {
         }
       }
     } catch (e) { /* 搬不过去就算了，用到时再下 */ }
-    await Promise.all(keys.filter((k) => k !== CACHE && k !== OFFLINE && k !== IMG).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k !== CACHE && k !== OFFLINE && k !== IMG && k !== API).map((k) => caches.delete(k)));
     await self.clients.claim();
     // 后台把各页面的 HTML 与打包脚本填进缓存，失败不影响已经能用的部分
     const cache = await caches.open(CACHE);
@@ -119,10 +140,76 @@ self.addEventListener('fetch', (event) => {
   let url;
   try { url = new URL(req.url); } catch { return; }
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;   // 接口和点赞计数必须实时
+
+  // 站内跳转预热：页面在悬停链接时发一个带 X-Prefetch 的 GET，把那一页 HTML 提前
+  // 写进导航缓存，点进去就是本地读取（否则每次跳页都要等 1~2 秒的边缘往返）。
+  if (req.headers.get('x-prefetch') === '1') { event.respondWith(warmPage(url)); return; }
+
+  // 只读接口走本地缓存（见上面的 API_RULES），其余接口（点赞、留言、账号、后台）必须实时
+  if (url.pathname.startsWith('/api/')) {
+    if (apiTtl(url.pathname)) { event.respondWith(apiFirst(req, event, url)); return; }
+    return;
+  }
 
   event.respondWith(route(req, event, url));
 });
+
+// 预热一页 HTML：已经缓存过就直接回 204（不重复下载），否则抓一份塞进导航缓存。
+// 缓存键用不带 query 的 pathname，跟 navigate() 的 ignoreSearch 匹配方式对齐。
+async function warmPage(url) {
+  const key = url.origin + url.pathname;
+  let cache;
+  try { cache = await caches.open(CACHE); } catch (e) { return new Response('', { status: 204 }); }
+  const hit = await cache.match(key, { ignoreSearch: true });
+  if (hit) return new Response('', { status: 204 });
+  try {
+    const res = await fetch(key, { cache: 'reload' });
+    if (res && res.ok) await cache.put(key, res.clone());
+    return res || new Response('', { status: 204 });
+  } catch (e) {
+    return new Response('', { status: 204 });
+  }
+}
+
+// 只读接口：缓存优先，超过 TTL 就在后台刷一次（这次先给旧的，用户感觉不到）。
+// 没缓存过才真的等网络；网络也挂了就回 503，页面本来就有「上次的数字」兜底。
+async function apiFirst(req, event, url) {
+  const ttl = apiTtl(url.pathname);
+  let cache;
+  try { cache = await caches.open(API); } catch (e) { return fetch(req); }
+  const key = url.origin + url.pathname + url.search;
+  const refresh = () => fetch(req).then(async (res) => {
+    if (res && res.ok) {
+      try { await cache.put(key, await stamp(res.clone())); await trimApi(cache); } catch (e) { /* 配额满了就算了 */ }
+    }
+    return res;
+  }).catch(() => null);
+
+  const hit = await cache.match(key);
+  if (hit) {
+    const at = Number(hit.headers.get('x-cached-at')) || 0;
+    if (Date.now() - at > ttl) event.waitUntil(refresh());
+    return hit;
+  }
+  const res = await refresh();
+  if (res) return res;
+  return new Response(JSON.stringify({ ok: false, error: 'offline' }), {
+    status: 503, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+// 条目上限：只读接口的 query 组合（每个游戏一条 reviews）会慢慢堆积，超了就按入缓存时间删最旧的
+async function trimApi(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= API_MAX) return;
+  const rows = [];
+  for (const k of keys) {
+    const r = await cache.match(k);
+    rows.push([k, Number(r && r.headers.get('x-cached-at')) || 0]);
+  }
+  rows.sort((a, b) => a[1] - b[1]);
+  for (const [k] of rows.slice(0, rows.length - API_MAX)) await cache.delete(k);
+}
 
 // 给响应打上入缓存时间（自定义头），之后才知道这张图放了多久
 function stamp(res) {

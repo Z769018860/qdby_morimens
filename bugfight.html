@@ -439,7 +439,7 @@ body{
 #boot .err{color:var(--left2)}
 @keyframes spin{to{transform:rotate(360deg)}}
 </style>
-<meta name="build" content="a19ef01585">
+<meta name="build" content="b745daf38d">
 <style id="zj-lite">
 @media (pointer:coarse), (max-width:720px){
   *, *::before, *::after, ::backdrop{-webkit-backdrop-filter:none !important; backdrop-filter:none !important}
@@ -715,7 +715,7 @@ html{-webkit-tap-highlight-color:transparent}
   if (h) h.textContent = '请在地址栏右侧把「兼容」切成「极速」（闪电图标），或改用 Chrome / Edge 打开。';
 })();
 </script>
-<script type="module" src="js/b/bugfight.js?v=a19ef01585"></script>
+<script type="module" src="js/b/bugfight.js?v=b745daf38d"></script>
 <!-- 横屏 / 竖屏：所有小游戏共用的一块 UI 与逻辑，构建时注入到每个游戏页 </body> 前。
      为什么放在这里而不是各页面各写一份：七个游戏的头部结构完全不一样，
      但「现在该用哪个方向」这件事是同一件——所以只留一份，改一次全站生效。
@@ -1028,5 +1028,32 @@ if ('serviceWorker' in navigator) {
   });
 }
 </script>
+<script>(function(){
+  if(!window.fetch||!navigator.onLine)return;
+  try{var c=navigator.connection;if(c&&(c.saveData||/2g/i.test(c.effectiveType||'')))return}catch(e){}
+  var done={},n=0,MAX=3,t=0;
+  function warm(p){
+    if(!p||n>=MAX||done[p])return;
+    done[p]=1;n++;
+    try{fetch(p,{headers:{'X-Prefetch':'1'},credentials:'same-origin'}).catch(function(){})}catch(e){}
+  }
+  function pick(a){
+    if(!a||a.target==='_blank'||a.hasAttribute('download'))return'';
+    var href=a.getAttribute('href')||'';
+    if(!href||href.charAt(0)==='#'||/^(?:mailto|tel|javascript):/i.test(href))return'';
+    var u;try{u=new URL(a.href,location.href)}catch(e){return''}
+    if(u.origin!==location.origin||!/\.html$/.test(u.pathname))return'';
+    if(u.pathname===location.pathname)return'';
+    return u.pathname;
+  }
+  function over(e){
+    var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+    if(!a)return;
+    var p=pick(a);if(!p)return;
+    clearTimeout(t);t=setTimeout(function(){warm(p)},120);
+  }
+  document.addEventListener('pointerover',over,{passive:true});
+  document.addEventListener('focusin',over);
+})();</script>
 </body>
 </html>

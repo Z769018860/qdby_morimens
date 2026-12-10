@@ -934,6 +934,37 @@ if ('serviceWorker' in navigator) {
 }
 </script>`;
 
+// 站内跳转预热：指针在链接上停 120ms，就把那一页 HTML 提前抓进 SW 的导航缓存，
+// 点进去是本地读取（边缘一个来回 1~2 秒，这一下能省掉）。
+// 每页最多 3 个、不重复、省流量模式/2G 直接不启用；请求带 X-Prefetch，由 sw.js 的 warmPage 处理。
+const prefetchReg = `<script>(function(){
+  if(!window.fetch||!navigator.onLine)return;
+  try{var c=navigator.connection;if(c&&(c.saveData||/2g/i.test(c.effectiveType||'')))return}catch(e){}
+  var done={},n=0,MAX=3,t=0;
+  function warm(p){
+    if(!p||n>=MAX||done[p])return;
+    done[p]=1;n++;
+    try{fetch(p,{headers:{'X-Prefetch':'1'},credentials:'same-origin'}).catch(function(){})}catch(e){}
+  }
+  function pick(a){
+    if(!a||a.target==='_blank'||a.hasAttribute('download'))return'';
+    var href=a.getAttribute('href')||'';
+    if(!href||href.charAt(0)==='#'||/^(?:mailto|tel|javascript):/i.test(href))return'';
+    var u;try{u=new URL(a.href,location.href)}catch(e){return''}
+    if(u.origin!==location.origin||!/\\.html$/.test(u.pathname))return'';
+    if(u.pathname===location.pathname)return'';
+    return u.pathname;
+  }
+  function over(e){
+    var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+    if(!a)return;
+    var p=pick(a);if(!p)return;
+    clearTimeout(t);t=setTimeout(function(){warm(p)},120);
+  }
+  document.addEventListener('pointerover',over,{passive:true});
+  document.addEventListener('focusin',over);
+})();</script>`;
+
 // 浏览打点：以前只有首页与个人中心会记一次，从首页直接点进某个游戏页的那些访问全漏掉了
 // （2026-12-01 实测当晚 today=16 / total=3582，数字明显偏低）。这里给每个内容页补一枪。
 // 三条约束，别随手改：
@@ -992,7 +1023,7 @@ for (const p of built) {
   const visit = SKIP_VISIT.has(p.name) ? '' : visitReg + '\n';
   // 已经有 manifest 的页面（离线版自己写了）不要重复插
   if (!/<link[^>]+rel="manifest"/i.test(s)) s = s.replace('</head>', `${pwaHead}\n</head>`);
-  s = s.replace('</body>', `${orient}${visit}${swReg}\n</body>`);
+  s = s.replace('</body>', `${orient}${visit}${swReg}\n${prefetchReg}\n</body>`);
   fs.writeFileSync(path.join(ROOT, p.name + '.html'), s, 'utf8');
 }
 

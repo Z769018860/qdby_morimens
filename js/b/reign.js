@@ -2584,16 +2584,21 @@ function candidates() {
   if (!out.includes(EDGE_API)) out.push(EDGE_API);
   return out;
 }
+let probing = null;
 async function probe() {
   if (liveBase) return liveBase;
-  for (const base of candidates()) {
-    try {
-      const r = await fetch(base + '/health', { headers: { Accept: 'application/json' } });
-      const j = await r.json().catch(() => null);
-      if (j && j.service === 'zjtt') { liveBase = base; return base; }
-    } catch { /* 下一个 */ }
-  }
-  return '';
+  if (probing) return probing;   // 同一页多个存档模块同时初始化时只探一次
+  probing = (async () => {
+    for (const base of candidates()) {
+      try {
+        const r = await fetch(base + '/health', { headers: { Accept: 'application/json' } });
+        const j = await r.json().catch(() => null);
+        if (j && j.service === 'zjtt') { liveBase = base; return base; }
+      } catch { /* 下一个 */ }
+    }
+    return '';
+  })();
+  try { return await probing } finally { probing = null }
 }
 async function call(method, path, body, keepalive = false) {
   const a = account(); if (!a) throw new Error('not_logged_in');
