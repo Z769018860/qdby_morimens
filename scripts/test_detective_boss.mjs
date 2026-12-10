@@ -3,13 +3,16 @@
 // 用法：node scripts/test_detective_boss.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+import { fileURLToPath } from 'node:url';
+// 别用 new URL('..', import.meta.url).pathname：在 Windows 上会得到 /H:/work/…，
+// path.resolve 再拼一次盘符就变成 H:\H:\work\…（ENOENT）。fileURLToPath 才是正解。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let bad = 0; const check = (n, ok, x) => { if (!ok) { bad++; console.log('✗', n, x || ''); } else console.log('✓', n); };
 // 1) 权威表（fix_boss_map.py 里的 BOSS）
 const py = fs.readFileSync(path.join(ROOT, 'scripts/fix_boss_map.py'), 'utf8');
 const table = {};
 for (const m of py.matchAll(/\((\d+), (\d)\): \[([^\]]*)\]/g)) table[`${m[1]}-${m[2]}`] = [...m[3].matchAll(/'(\d+)'/g)].map((x) => x[1]);
-check('权威表有 70~72 期共 15 个禁区', Object.keys(table).length === 15, Object.keys(table).join(','));
+check('权威表有 70~75 期共 30 个禁区', Object.keys(table).length === 30, Object.keys(table).join(','));
 // 2) 全部题目的 boss 和表一致
 let n = 0, wrong = [];
 const files = ['data/puzzles.json', 'data/puzzles-extra.json', 'data/puzzles-more.json', 'data/puzzles-70.json', ...fs.readdirSync(path.join(ROOT, 'data/bank')).filter((f) => /^c\d+\.json$/.test(f)).map((f) => 'data/bank/' + f)];

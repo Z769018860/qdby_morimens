@@ -22,6 +22,9 @@ MORE = ROOT / 'data' / 'puzzles-more.json'
 S70 = ROOT / 'data' / 'puzzles-70.json'
 SML = ROOT / 'data' / 'puzzles-mainline.json'
 S72B = ROOT / 'data' / 'puzzles-72b.json'     # 更新后的 72 期榜单里按唤醒体均匀挑的 1000 题（scripts/build_puzzles_s72_balanced.py）
+S73 = ROOT / 'data' / 'puzzles-73.json'       # 73/74/75 期各 500 题（scripts/build_puzzles_s73_75.py）
+S74 = ROOT / 'data' / 'puzzles-74.json'
+S75 = ROOT / 'data' / 'puzzles-75.json'
 PEPPER = re.search(r"'([0-9a-f]+)'", (ROOT / 'js/pepper.js').read_text(encoding='utf-8')).group(1)
 BUCKETS = 128
 
@@ -186,9 +189,14 @@ def main():
     p70 = jl(S70) if S70.exists() else {'seasons': [70], 'puzzles': []}
     pml = jl(SML) if SML.exists() else {'seasons': [73], 'puzzles': []}
     p72b = jl(S72B) if S72B.exists() else {'seasons': [72], 'puzzles': []}
-    ps = core['puzzles'] + extra['puzzles'] + more['puzzles'] + p70['puzzles'] + pml['puzzles'] + p72b['puzzles']
+    p73 = jl(S73) if S73.exists() else {'seasons': [73], 'puzzles': []}
+    p74 = jl(S74) if S74.exists() else {'seasons': [74], 'puzzles': []}
+    p75 = jl(S75) if S75.exists() else {'seasons': [75], 'puzzles': []}
+    ps = (core['puzzles'] + extra['puzzles'] + more['puzzles'] + p70['puzzles'] + pml['puzzles']
+          + p72b['puzzles'] + p73['puzzles'] + p74['puzzles'] + p75['puzzles'])
     print(f'core {len(core["puzzles"])} + extra {len(extra["puzzles"])} + more {len(more["puzzles"])}'
-          f' + 70期 {len(p70["puzzles"])} = {len(ps)} 题')
+          f' + 70期 {len(p70["puzzles"])} + 主线 {len(pml["puzzles"])} + 72b {len(p72b["puzzles"])}'
+          f' + 73~75 期 {len(p73["puzzles"]) + len(p74["puzzles"]) + len(p75["puzzles"])} = {len(ps)} 题')
 
     ndrop = strip_relics(ps)
     if ndrop:
@@ -258,14 +266,27 @@ def main():
     n2 = n1 + len(extra['puzzles'])
     n3 = n2 + len(more['puzzles'])
     n70 = len(p70['puzzles'])
+    nml = len(pml['puzzles'])
+    n72b = len(p72b['puzzles'])
+    n73 = len(p73['puzzles'])
+    n74 = len(p74['puzzles'])
     core['puzzles'] = ps[:n1]
     extra['puzzles'] = ps[n1:n2]
     more['puzzles'] = ps[n2:n3]
     p70['puzzles'] = ps[n3:n3 + n70]
-    nml = len(pml['puzzles'])
     pml['puzzles'] = ps[n3 + n70:n3 + n70 + nml]
-    p72b['puzzles'] = ps[n3 + n70 + nml:]       # 顺序要和上面拼 ps 时一致（以前少了这一段，72b 会被并进 mainline 文件）
+    o = n3 + n70 + nml
+    p72b['puzzles'] = ps[o:o + n72b]        # 顺序要和上面拼 ps 时一致（以前少了这一段，72b 会被并进 mainline 文件）
+    o += n72b
+    p73['puzzles'] = ps[o:o + n73]
+    o += n73
+    p74['puzzles'] = ps[o:o + n74]
+    o += n74
+    p75['puzzles'] = ps[o:o + len(p75['puzzles'])]
     p72b['extra'] = True
+    p73['extra'] = True
+    p74['extra'] = True
+    p75['extra'] = True
     extra['extra'] = True
     more['extra'] = True
     p70['extra'] = True
@@ -281,6 +302,9 @@ def main():
         files.append('data/puzzles-mainline.json')
     if p72b['puzzles']:
         files.append('data/puzzles-72b.json')
+    for name, doc in (('data/puzzles-73.json', p73), ('data/puzzles-74.json', p74), ('data/puzzles-75.json', p75)):
+        if doc['puzzles']:
+            files.append(name)
     core['extraFiles'] = files
     core['extraFile'] = files[0] if files else None   # 兼容旧前端
     CORE.write_text(json.dumps(core, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
@@ -293,6 +317,9 @@ def main():
         SML.write_text(json.dumps(pml, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     if p72b['puzzles']:
         S72B.write_text(json.dumps(p72b, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    for path, doc in ((S73, p73), (S74, p74), (S75, p75)):
+        if doc['puzzles']:
+            path.write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     print(f'\n已写回 {", ".join(["data/puzzles.json"] + files)}')
 
 

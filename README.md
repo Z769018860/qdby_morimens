@@ -211,7 +211,7 @@ python3 scripts/build_data.py /path/to/qdby_chinese [--seasons 70 71 72] [--per-
 ```
 
 生成 `data/dictionary.json`（图鉴与选择器）、`data/puzzles.json`（题库，含答案）和 `assets/`（仅被引用的图片，已缩小为 webp）。
-依赖：Python 3 + Pillow。题目来自第 70、71、72 期融灾榜单；玩家 UID 已去除，每人每区域只取一场。
+依赖：Python 3 + Pillow。题目来自第 70~75 期融灾榜单（73/74/75 期见文末「题库扩充」一节）；玩家 UID 已去除，每人每区域只取一场。
 
 扩充题库（按区批量挖，第 70 期就是这么加进来的）：
 
@@ -328,3 +328,16 @@ python3 scripts/replay_metrics_report.py                      # 出报告与逐�
 - 顺手修了三处会出事的地方：`split_bank.mjs` 里留着一份旧口径的首领表（每次分片都会把首领改回旧值）已换成权威表；`finalize_puzzles.py` 写回时没给新文件留位置（会把新题并进 mainline 文件）；`fix_boss_map.py` 和 `apply_replay_metrics.mjs` 的文件清单补上新文件。
 - 全库难度分是按分位算的，加入新题后旧题的分位会轻微移动：这次有 491 道旧题的难度档变了一档（占 8%），属于「全库重算」的正常现象。
 - 新题还没有回放指标（钥令次数、侵蚀伤害）：那两项要联网拉回放（`fetch_replay_metrics.mjs`），本次没跑。
+
+## 题库扩充：第 73 / 74 / 75 期各 +500 题
+
+- 脚本 `scripts/build_puzzles_s73_75.py`，数据来自 qdby_chinese 的 `data/morimens/dzone/season73|74|75/`。这三个目录后来从仓库里删掉了（raw-teams 已移到 `H:/morimens_work/archive/dzone-raw-teams/`），所以是从 git 历史里取的：`git show <提交>:data/morimens/dzone/season73/battle-summary.jsonl.gz` 等；队伍分片直接硬链接归档目录里那份，按 `<期>-teams-000.jsonl.gz` 改名。每期 500 题、每个禁区 100 道，仍按「缺谁补谁」贪心挑（同 `build_puzzles_s72_balanced.py`）。
+- **三个必须知道的坑**：
+  1. **区域号只能看关卡名**（`Zone N: …`）。73/74/75 三期的 `stageGroupIds` 排序是 1,3,2,5,4，按下标算会把二区、三区的题串到一起（s72b 的脚本就是这么写的，只是因为 72 期恰好顺序对才没出事）。
+  2. **神王·图鲁的实战 tid 是 153811，字典里叫 15605**（两个 id 都是「神王·图鲁 / Tulu: Godking / 本源 / 深海 / 伤害型」）。不做这个映射，74 期 2793 行、75 期 2122 行会被当成未知唤醒体全丢掉——而那正是这两期最常见的一张卡。
+  3. **命轮必须全部认得**：答案里少写一件命轮，玩家照着错答案也能答对。2.7.0 之后新增的 141205 / 141202 / 155077 / 153745 / 156744 字典里还没有（SKeyDB 快照里也查不到名字），所以只要有人装备了这些轮，整行丢掉。代价是 73 期 1100 行、74 期 4629 行、75 期 2735 行，每区仍剩 900 条以上，够挑。
+- **首领**取自 qdby_chinese 的 `data/morimens/dzone-info/<期>.json`（`wave.group` 对应 `stageGroupId`，取 `cls === 'Boss'` 那只），按 Zone 号填进 `scripts/fix_boss_map.py` 与 `scripts/split_bank.mjs` 的权威表；`node scripts/test_detective_boss.mjs` 现在核的是 70~75 共 30 个禁区。
+- **主线题也用 season 编号**（`puzzles-mainline.json` 里 73 = 星辰篇），和融灾期次撞号：`split_bank.mjs` 的 `normalizePuzzle()` 与 `fix_boss_map.py` 现在都跳过 `kind === 'mainline'`，否则主线 73-3/4/5 的首领会被人改成融灾的。
+- 结果：题库 8601 题（含主线 1000），`data/bank/index.json` 200KB、173 个分片，首屏「索引 + 1 片」≈ 281KB（原来是 1604KB）。新题按 74 期打「2.7.0 之后」标，73 期仍算「之前」。全库重算难度后，586 道旧题换了一档（8.3%），和上次加 72b 时一个量级。
+- **钥令开启次数**：1500 道全抓到了（`node scripts/fetch_replay_metrics.mjs --bank <只放新分片的临时目录>`，跑完 `node scripts/apply_replay_metrics.mjs`）。两个坑：`--timeout` 的单位是**毫秒**，传 `--timeout 30` 等于 30ms，会 1500/1500 全部超时；另外这个脚本的 `fetch` 会吃 `https_proxy` 环境变量，本机那个 `sandbox-cli` 的代理连不通，要先 `env -u https_proxy -u http_proxy … node …`。**侵蚀伤害没抓**（旧库也只有 15% 有），新题 `ero` 为空，前端不显示这一行。
+- 顺手修了 `test_detective_boss.mjs` 的 ROOT：原来是 `new URL('..', import.meta.url).pathname`，在 Windows 上得到 `/H:/work/…`，`path.resolve` 再拼一次盘符就成了 `H:\H:\work\…`（直接在 bash 里跑 Node 必 ENOENT），改成 `fileURLToPath`。
